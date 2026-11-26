@@ -1,0 +1,52 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: pa-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-personal_agent}
+      POSTGRES_USER: ${POSTGRES_USER:-pa_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pa_dev_password}
+      TZ: Asia/Shanghai
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pa_pg_data:/var/lib/postgresql/data
+      - ./init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pa_user} -d ${POSTGRES_DB:-personal_agent}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: pa-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - pa_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # 可选：独立容器化运行 12306-mcp (Streamable HTTP/SSE)，供 agent-server 跨容器连接
+  # 启动方式：docker compose --profile mcp up -d
+  mcp-12306:
+    image: node:22-alpine
+    container_name: pa-mcp-12306
+    profiles: ["mcp"]
+    restart: unless-stopped
+    command: ["npx", "-y", "12306-mcp", "--port", "8081"]
+    ports:
+      - "${MCP_12306_PORT:-8081}:8081"
+    environment:
+      TZ: Asia/Shanghai
+
+volumes:
+  pa_pg_data:
+  pa_redis_data:

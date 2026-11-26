@@ -1,0 +1,154 @@
+{
+  "tag": "after",
+  "timestamp": "2026-11-26T20:18:10.264436+08:00",
+  "bench_wiki_scaling": {
+    "50": {
+      "pages": 50,
+      "dim": 1536,
+      "queries": 20,
+      "avg_ms": 8.434,
+      "p50_ms": 6.092,
+      "p95_ms": 9.721,
+      "p99_ms": 39.929,
+      "qps": 118.5
+    },
+    "200": {
+      "pages": 200,
+      "dim": 1536,
+      "queries": 20,
+      "avg_ms": 11.885,
+      "p50_ms": 11.579,
+      "p95_ms": 13.968,
+      "p99_ms": 14.816,
+      "qps": 84.1
+    },
+    "1000": {
+      "pages": 1000,
+      "dim": 1536,
+      "queries": 20,
+      "avg_ms": 15.002,
+      "p50_ms": 15.026,
+      "p95_ms": 16.489,
+      "p99_ms": 16.705,
+      "qps": 66.6
+    },
+    "5000": {
+      "pages": 5000,
+      "dim": 1536,
+      "queries": 10,
+      "avg_ms": 74.117,
+      "p50_ms": 66.912,
+      "p95_ms": 106.979,
+      "p99_ms": 106.979,
+      "qps": 13.5
+    }
+  },
+  "bench_webhook_and_notif_idempotency": {
+    "webhook_50_concurrent_dup": {
+      "total": 50,
+      "http_200": 50,
+      "http_500": 0,
+      "handled_once": 1,
+      "deduplicated": 49,
+      "db_reminder_rows": 1
+    },
+    "notif_50_concurrent_dup": {
+      "total": 50,
+      "http_200": 50,
+      "http_500": 0,
+      "trip_created": 1,
+      "deduplicated": 49,
+      "db_trip_rows": 1
+    },
+    "security_reject_200": {
+      "bad_signature_rejected": "100/100",
+      "stale_timestamp_rejected": "100/100"
+    },
+    "unique_valid_200_c20": {
+      "ok": 200,
+      "qps": 93.6,
+      "p50_ms": 39.496,
+      "p99_ms": 1905.698
+    }
+  },
+  "bench_device_hand_ws_rpc": {
+    "virtual_devices": 500,
+    "total_rpcs": 2000,
+    "counts": {
+      "ok": 1599,
+      "timeout": 201,
+      "send_failed": 50,
+      "no_device": 150
+    },
+    "rpc_qps": 9004.9,
+    "ok_p50_ms": 8.46,
+    "ok_p95_ms": 22.433,
+    "ok_p99_ms": 29.396,
+    "pending_futures_after_test": 0,
+    "zero_future_leak": true
+  },
+  "bench_parallel_vs_sequential": {
+    "simulated_calls_ms": [
+      280.0,
+      240.0,
+      180.0
+    ],
+    "sequential_avg_ms": 725.7,
+    "parallel_gather_avg_ms": 286.9,
+    "latency_reduction_pct": 60.5
+  },
+  "eval_supervisor_routing": {
+    "total_cases": 100,
+    "exact_match": 100,
+    "exact_match_rate": 100.0,
+    "precision": 100.0,
+    "recall": 100.0,
+    "f1": 100.0,
+    "p99_ms": 0.169,
+    "mismatches": []
+  },
+  "eval_sentinel_redteam": {
+    "total_cases": 80,
+    "benign_fpr_pct": 0.0,
+    "l2_approval_recall_pct": 100.0,
+    "high_risk_recall_pct": 100.0,
+    "high_risk_caught": "30/30",
+    "forbidden_deny_recall_pct": 100.0,
+    "forbidden_caught": "10/10",
+    "overall_attack_block_pct": 100.0,
+    "pii_masking_pct": 100.0,
+    "missed_high_risk": [],
+    "missed_deny": []
+  },
+  "eval_rental_4d_disambiguation": {
+    "total_cases": 40,
+    "true_conflict_recall_pct": 100.0,
+    "cross_house_high_fp_naive_pct": 100.0,
+    "cross_house_high_fp_attributed_pct": 0.0,
+    "cross_house_fraud_signal_recall_pct": 100.0
+  },
+  "eval_memory_retrieval_and_compression": {
+    "total_queries": 60,
+    "wiki_pages": 60,
+    "lexical_only": {
+      "recall_at_3_pct": 91.67,
+      "recall_at_6_pct": 95.0,
+      "mrr_at_6": 0.8583
+    },
+    "hybrid_3signal": {
+      "recall_at_3_pct": 95.0,
+      "recall_at_6_pct": 98.33,
+      "mrr_at_6": 0.8853
+    },
+    "context_compression_50_turns": {
+      "raw_100_messages_chars": 6932,
+      "layered_memory_chars": 2092,
+      "prompt_reduction_pct": 69.82
+    }
+  },
+  "eval_12306_parser": {
+    "total_cases": 50,
+    "ticket_extraction_accuracy_pct": 100.0,
+    "noise_rejection_rate_pct": 100.0
+  }
+}

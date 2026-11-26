@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import shlex
+from functools import lru_cache
+from typing import Literal
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Application
+    app_env: str = "development"
+    app_host: str = "0.0.0.0"
+    app_port: int = 8000
+    cors_origins: str = "*"
+
+    # Storage & Cache
+    database_url: str = "sqlite+aiosqlite:///./personal_agent_dev.db"
+    redis_url: str = "redis://localhost:6379/0"
+    redis_enabled: bool = False
+
+    # Auth & Security
+    jwt_secret: str = "dev-only-change-me-in-production-32bytes-min"
+    jwt_expire_hours: int = 168
+    token_encryption_key: str = ""
+    allow_dev_login: bool = True
+
+    # LLM Multi-tier Routing (OpenAI-compatible / DashScope)
+    llm_api_key: str = ""
+    llm_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    llm_primary_model: str = "qwen-plus"
+    llm_fast_model: str = "qwen-turbo"
+    llm_timeout_seconds: float = 30.0
+
+    # Memory, Embeddings & Nightly Consolidation
+    embedding_enabled: bool = False
+    embedding_model: str = "text-embedding-v3"
+    embedding_dimensions: int = 1024
+    memory_history_limit: int = 12
+    memory_compact_threshold: int = 20
+    memory_compact_step: int = 8
+    memory_wiki_top_k: int = 6
+    memory_wiki_max_k: int = 10
+    memory_token_budget: int = 2048
+    memory_adaptive_top_k: bool = True
+    memory_max_cache_mb: int = 256
+    supervisor_max_parallel_agents: int = 4
+    nightly_consolidation_hour: int = 2
+    nightly_consolidation_minute: int = 15
+
+    # 12306 MCP
+    mcp_12306_enabled: bool = False
+    mcp_12306_transport: Literal["stdio", "streamable_http", "sse"] = "stdio"
+    mcp_12306_command: str = "npx"
+    mcp_12306_args: str = "-y 12306-mcp"
+    mcp_12306_url: str = "http://localhost:8081/mcp"
+    mcp_call_timeout_seconds: float = 20.0
+
+    # Weather MCP & Open-Meteo fallback
+    mcp_weather_enabled: bool = False
+    mcp_weather_transport: Literal["stdio", "streamable_http", "sse"] = "streamable_http"
+    mcp_weather_command: str = ""
+    mcp_weather_args: str = ""
+    mcp_weather_url: str = ""
+    weather_open_meteo_fallback: bool = True
+
+    # anyujia (box-im) Open Platform (Phase 2 integration)
+    boxim_base_url: str = "http://localhost:8888"
+    boxim_oauth_authorize_url: str = "anyujia://oauth/authorize"
+    boxim_oauth_web_consent_url: str = "http://10.0.2.2:8888/open/oauth/consent"
+    boxim_oauth_client_id: str = "personal-agent-mobile"
+    boxim_oauth_client_secret: str = "dev-personal-agent-secret"
+    boxim_oauth_redirect_uri: str = "personalagent://oauth/boxim/callback"
+    boxim_webhook_secret: str = "dev-boxim-webhook-secret"
+
+    # Proactive Scheduler
+    scheduler_enabled: bool = True
+    scheduler_interval_seconds: int = 30
+
+    @property
+    def llm_enabled(self) -> bool:
+        return bool(self.llm_api_key.strip())
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        if self.cors_origins.strip() == "*":
+            return ["*"]
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def mcp_12306_arg_list(self) -> list[str]:
+        return shlex.split(self.mcp_12306_args) if self.mcp_12306_args.strip() else []
+
+    @property
+    def mcp_weather_arg_list(self) -> list[str]:
+        return shlex.split(self.mcp_weather_args) if self.mcp_weather_args.strip() else []
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

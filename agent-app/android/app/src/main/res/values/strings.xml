@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_hand_desc">允许 Personal Agent 在你审批确认后读取屏幕并操作应用。</string>
+</resources>

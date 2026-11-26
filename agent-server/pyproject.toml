@@ -1,0 +1,46 @@
+[project]
+name = "personal-agent-server"
+version = "0.1.0"
+description = "Multi-agent Personal Agent backend built with FastAPI, LangGraph, and MCP"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+    "sse-starlette>=2.2.0",
+    "langgraph>=0.2.60",
+    "langchain-core>=0.3.25",
+    "langchain-openai>=0.2.12",
+    "mcp>=1.3.0",
+    "sqlalchemy[asyncio]>=2.0.36",
+    "asyncpg>=0.30.0",
+    "aiosqlite>=0.20.0",
+    "redis>=5.2.0",
+    "httpx>=0.28.0",
+    "apscheduler>=3.11.0",
+    "cryptography>=44.0.0",
+    "pyjwt>=2.10.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+    "ruff>=0.8.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "--basetemp=.pytest_tmp"
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["B008", "E501"]
