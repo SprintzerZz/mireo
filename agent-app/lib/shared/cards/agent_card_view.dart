@@ -15,6 +15,7 @@ class AgentCardView extends StatelessWidget {
     required this.onReject,
     required this.onFeedback,
     this.onConfirmEvidence,
+    this.onHandoff,
   });
 
   final CardPayload card;
@@ -27,6 +28,7 @@ class AgentCardView extends StatelessWidget {
   final void Function(String reminderId, String feedbackType) onFeedback;
   final void Function(String contractId, String messageId, String verdict, String riskCode)?
       onConfirmEvidence;
+  final void Function(String targetAgentKey, String forwardMessage)? onHandoff;
 
   Color _accentColor(BuildContext context) {
     switch (card.severity) {
@@ -52,6 +54,8 @@ class AgentCardView extends StatelessWidget {
         return Icons.gavel_rounded;
       case 'approval_action_card':
         return Icons.verified_user_outlined;
+      case 'agent_handoff_card':
+        return Icons.swap_horiz_rounded;
       case 'reminder_card':
       default:
         return Icons.notifications_active_outlined;
@@ -138,6 +142,8 @@ class AgentCardView extends StatelessWidget {
         return _buildLegalBody(context);
       case 'approval_action_card':
         return _buildApprovalBody(context);
+      case 'agent_handoff_card':
+        return _buildHandoffBody(context);
       case 'reminder_card':
       default:
         return _buildReminderBody(context);
@@ -600,6 +606,64 @@ class AgentCardView extends StatelessWidget {
     );
   }
 
+  Widget _buildHandoffBody(BuildContext context) {
+    final sourceName = card.data['source_agent_name']?.toString() ?? '当前助手';
+    final targetName = card.data['target_agent_name']?.toString() ?? '专属助手';
+    final reason = card.data['reason']?.toString() ?? '';
+    final originalMsg = card.data['original_message']?.toString() ?? '';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Chip(
+              label: Text(sourceName, style: const TextStyle(fontSize: 12)),
+              visualDensity: VisualDensity.compact,
+            ),
+            const Icon(Icons.arrow_forward_rounded, size: 16),
+            Chip(
+              backgroundColor: const Color(0xFFDBEAFE),
+              label: Text(
+                targetName,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: Color(0xFF1D4ED8),
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              visualDensity: VisualDensity.compact,
+            ),
+          ],
+        ),
+        if (reason.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text(reason, style: Theme.of(context).textTheme.bodySmall),
+        ],
+        if (originalMsg.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surfaceContainerHighest.withAlpha(140),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Text(
+              '待转交问题：$originalMsg',
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.labelMedium,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _buildReminderBody(BuildContext context) {
     final trainNo = card.data['train_no']?.toString();
     final dep = card.data['depart_station']?.toString();
@@ -656,7 +720,10 @@ class AgentCardView extends StatelessWidget {
             return const SizedBox.shrink();
           }
         }
-        final isPrimary = action.type == 'oauth' || action.type == 'approve' || action.type == 'deeplink';
+        final isPrimary = action.type == 'oauth' ||
+            action.type == 'approve' ||
+            action.type == 'deeplink' ||
+            (action.type == 'handoff' && action == card.actions.first);
         if (isPrimary) {
           return FilledButton.tonal(
             onPressed: () => _handleAction(action),
@@ -703,6 +770,16 @@ class AgentCardView extends StatelessWidget {
           final riskCode = action.payload['risk_code']?.toString() ?? '';
           if (cid.isNotEmpty && mid.isNotEmpty) {
             onConfirmEvidence!(cid, mid, verdict, riskCode);
+          }
+        }
+      case 'handoff':
+        if (onHandoff != null) {
+          final targetKey = action.payload['target_agent_key']?.toString() ?? '';
+          final forwardMsg = action.payload['message']?.toString() ??
+              card.data['original_message']?.toString() ??
+              '';
+          if (targetKey.isNotEmpty && forwardMsg.isNotEmpty) {
+            onHandoff!(targetKey, forwardMsg);
           }
         }
     }

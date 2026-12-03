@@ -12,6 +12,7 @@ CardType = Literal[
     "weather_brief_card",
     "approval_action_card",
     "reminder_card",
+    "agent_handoff_card",
 ]
 
 SeverityLevel = Literal["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"]
@@ -26,6 +27,7 @@ class CardAction(BaseModel):
         "prompt",
         "feedback",
         "evidence_confirm",
+        "handoff",
     ]
     label: str
     url: str | None = None

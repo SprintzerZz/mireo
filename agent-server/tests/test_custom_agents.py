@@ -148,7 +148,72 @@ async def test_custom_agents_hub_legal_and_daily_assistant_e2e(tmp_path: Path):
             assert sup_resp.status_code == 200
             assert sup_resp.json()["agent_id"] == legal_key
 
-            # 5. Patch & Delete custom agent
+            # 5. Cross-Agent Explicit Handoff: asking legal questions inside non-legal agents
+            # NEVER escalates privileges silently; returns an explicit agent_handoff_card instead!
+            create_eng = await client.post(
+                "/api/v1/agents",
+                headers=headers,
+                json={
+                    "name": "英语口语助手",
+                    "role_title": "专注日常英语口语对话练习",
+                    "avatar_icon": "school",
+                    "accent_color": "#059669",
+                    "engine_type": "general",
+                    "capabilities": ["memory_wiki"],
+                },
+            )
+            assert create_eng.status_code == 201
+            eng_key = create_eng.json()["agent_key"]
+
+            handoff_resp = await client.post(
+                "/api/v1/chat/send",
+                headers=headers,
+                json={
+                    "message": "粘贴合同条款：提前退租没收全部押金，家电维修全部由租客承担。",
+                    "preferred_agent": eng_key,
+                },
+            )
+            assert handoff_resp.status_code == 200
+            h_body = handoff_resp.json()
+            assert h_body["agent_id"] == eng_key
+            assert len(h_body["cards"]) == 1
+            h_card = h_body["cards"][0]
+            assert h_card["card_type"] == "agent_handoff_card"
+            assert h_card["data"]["target_agent_key"] == legal_key
+            assert h_card["data"]["target_domain"] == "legal"
+            handoff_actions = [a for a in h_card["actions"] if a["type"] == "handoff"]
+            assert len(handoff_actions) == 2
+            assert handoff_actions[0]["payload"]["target_agent_key"] == legal_key
+            assert handoff_actions[1]["payload"]["target_agent_key"] == "supervisor"
+
+            # Asking legal question inside built-in secretary_agent also yields explicit handoff card
+            sec_handoff = await client.post(
+                "/api/v1/chat/send",
+                headers=headers,
+                json={
+                    "message": "帮我审查一下安寓家租房合同的押金有没有坑",
+                    "preferred_agent": "secretary_agent",
+                },
+            )
+            assert sec_handoff.status_code == 200
+            assert sec_handoff.json()["cards"][0]["card_type"] == "agent_handoff_card"
+            assert sec_handoff.json()["cards"][0]["data"]["target_agent_key"] == legal_key
+
+            # User clicks the handoff button -> forwarded to target legal agent cleanly!
+            fwd_payload = handoff_actions[0]["payload"]
+            fwd_resp = await client.post(
+                "/api/v1/chat/send",
+                headers=headers,
+                json={
+                    "message": fwd_payload["message"],
+                    "preferred_agent": fwd_payload["target_agent_key"],
+                },
+            )
+            assert fwd_resp.status_code == 200
+            assert fwd_resp.json()["agent_id"] == legal_key
+            assert fwd_resp.json()["cards"][0]["card_type"] == "legal_risk_card"
+
+            # 6. Patch & Delete custom agent
             patch_resp = await client.patch(
                 f"/api/v1/agents/{pa_key}",
                 headers=headers,

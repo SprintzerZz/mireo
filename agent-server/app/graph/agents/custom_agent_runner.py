@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from app.agents.manager import run_agent_daily_brief
+from app.agents.manager import list_user_agents, run_agent_daily_brief
 from app.db.models import CustomAgent
 from app.graph.agents.device_hand_agent import run_device_hand_subagent
 from app.graph.agents.legal_agent import run_legal_subagent
@@ -24,6 +24,138 @@ _BOXIM_HINTS = ("anyujia", "安寓家", "租房app", "租房 app", "box-im", "bo
 _BRIEF_HINTS = ("每日简报", "今日简报", "今天行程和天气", "天气与12306", "天气与 12306", "分析今天", "每日巡检")
 _CONTRACT_RENT_RE = re.compile(r"月租[金]?[：:为]?\s*(\d{3,6})\s*元?")
 _CONTRACT_DEPOSIT_RE = re.compile(r"押金[：:为]?\s*(\d{3,6})\s*元?")
+
+_HANDOFF_LEGAL_KEYWORDS = (
+    "租房合同", "审合同", "审查合同", "合同风险", "合同押金", "房东", "押金",
+    "霸王条款", "安寓家", "anyujia", "二房东", "退租", "违约金", "民法典", "法律风险",
+)
+_HANDOFF_HAND_KEYWORDS = (
+    "打开手机", "在手机上", "手机屏幕", "当前屏幕", "读取界面", "看看手机",
+    "替我点", "帮我点", "打开12306", "打开高德", "打开微信", "打开anyujia", "打开安寓家", "格式化手机",
+)
+_HANDOFF_TRAVEL_KEYWORDS = (
+    "12306", "高铁", "火车", "动车", "车次", "余票", "天气", "下雨吗", "检票口",
+)
+
+_DOMAIN_META: dict[str, dict[str, Any]] = {
+    "legal": {
+        "engine_type": "legal",
+        "cap_hints": {"contract_text_audit", "boxim_legal"},
+        "fallback_key": "legal_agent",
+        "fallback_name": "租房法律顾问",
+        "permission_desc": "租房合同与房东私聊审查权限",
+    },
+    "device_hand": {
+        "engine_type": "device_hand",
+        "cap_hints": {"device_hand"},
+        "fallback_key": "device_hand_agent",
+        "fallback_name": "手机长手执行助手",
+        "permission_desc": "手机屏幕读取与跨 App 操作权限",
+    },
+    "secretary": {
+        "engine_type": "secretary",
+        "cap_hints": {"weather", "train_12306", "sms_trip"},
+        "fallback_key": "secretary_agent",
+        "fallback_name": "出行与日程助手",
+        "permission_desc": "12306 行程与天气工具权限",
+    },
+}
+
+
+def _agent_owns_domain(agent: CustomAgent, caps: set[str], domain: str) -> bool:
+    meta = _DOMAIN_META[domain]
+    return agent.engine_type == meta["engine_type"] or bool(caps & meta["cap_hints"])
+
+
+def _detect_requested_domains(message: str) -> list[str]:
+    low = message.lower()
+    domains: list[str] = []
+    if any(k in low for k in _HANDOFF_LEGAL_KEYWORDS) or _looks_like_direct_contract_text(message):
+        domains.append("legal")
+    if any(k in low for k in _HANDOFF_HAND_KEYWORDS):
+        domains.append("device_hand")
+    if any(k in low for k in _HANDOFF_TRAVEL_KEYWORDS):
+        domains.append("secretary")
+    return domains
+
+
+async def _build_handoff_card(
+    *,
+    agent: CustomAgent,
+    domain: str,
+    message: str,
+    deps: GraphRuntimeDeps,
+) -> tuple[str, str, CardPayload]:
+    meta = _DOMAIN_META[domain]
+    all_agents = await list_user_agents(deps.db, deps.user_id, enabled_only=True)
+    # Prefer user-created specialized agent matching this domain, then built-in
+    target_key = meta["fallback_key"]
+    target_name = meta["fallback_name"]
+    custom_match = next(
+        (
+            a
+            for a in all_agents
+            if not a.is_builtin
+            and a.agent_key != agent.agent_key
+            and (a.engine_type == meta["engine_type"] or bool(set(a.capabilities_json or []) & meta["cap_hints"]))
+        ),
+        None,
+    )
+    builtin_match = next(
+        (
+            a
+            for a in all_agents
+            if a.agent_key != agent.agent_key
+            and (a.engine_type == meta["engine_type"] or bool(set(a.capabilities_json or []) & meta["cap_hints"]))
+        ),
+        None,
+    )
+    chosen = custom_match or builtin_match
+    if chosen is not None:
+        target_key = chosen.agent_key
+        target_name = chosen.name
+
+    reason = (
+        f"当前专属智能体【{agent.name}】未获授{meta['permission_desc']}（遵循最小权限与记忆命名空间隔离），"
+        f"无法越权处理此请求。点击下方按钮可将原问题安全转交给【{target_name}】或【私人总管】。"
+    )
+    card = CardPayload(
+        card_id=f"card_{next_id()}",
+        card_type="agent_handoff_card",
+        agent_id=agent.agent_key,
+        title=f"建议转交给【{target_name}】处理",
+        severity="INFO",
+        data={
+            "source_agent_key": agent.agent_key,
+            "source_agent_name": agent.name,
+            "target_agent_key": target_key,
+            "target_agent_name": target_name,
+            "target_domain": domain,
+            "original_message": message,
+            "reason": reason,
+        },
+        actions=[
+            CardAction(
+                type="handoff",
+                label=f"转交给【{target_name}】",
+                payload={
+                    "target_agent_key": target_key,
+                    "target_agent_name": target_name,
+                    "message": message,
+                },
+            ),
+            CardAction(
+                type="handoff",
+                label="交由【私人总管】统一调度",
+                payload={
+                    "target_agent_key": "supervisor",
+                    "target_agent_name": "私人总管",
+                    "message": message,
+                },
+            ),
+        ],
+    )
+    return target_key, target_name, card
 
 
 def _looks_like_direct_contract_text(message: str) -> bool:
@@ -130,9 +262,35 @@ async def run_custom_agent(
     wiki_index: list[dict[str, Any]],
     recent_messages: list[dict[str, Any]],
     deps: GraphRuntimeDeps,
+    allow_handoff: bool = False,
 ) -> dict[str, Any]:
     """Unified execution engine for any built-in or user-created specialized Agent."""
     caps = set(agent.capabilities_json or [])
+
+    # 0. Explicit Cross-Agent Handoff Guard (only when user is speaking directly inside a sub-agent room)
+    requested_domains = _detect_requested_domains(message) if allow_handoff else []
+    missing_domains = [d for d in requested_domains if not _agent_owns_domain(agent, caps, d)]
+    owned_requested = [d for d in requested_domains if _agent_owns_domain(agent, caps, d)]
+    if missing_domains and not owned_requested:
+        primary_domain = missing_domains[0]
+        target_key, target_name, handoff_card = await _build_handoff_card(
+            agent=agent,
+            domain=primary_domain,
+            message=message,
+            deps=deps,
+        )
+        return {
+            "summary": str(handoff_card.data["reason"]),
+            "artifacts": {
+                "handoff_suggested": True,
+                "source_agent_key": agent.agent_key,
+                "target_agent_key": target_key,
+                "target_agent_name": target_name,
+                "target_domain": primary_domain,
+            },
+            "cards": [handoff_card.model_dump()],
+            "pending_approvals": [],
+        }
 
     # 1. Explicit daily brief trigger on an Agent with weather/trip capabilities
     if (
@@ -194,6 +352,18 @@ async def run_custom_agent(
             deps=deps,
         )
         out["cards"] = _tag_cards(out.get("cards", []), agent.agent_key)
+        if missing_domains:
+            _, target_name, handoff_card = await _build_handoff_card(
+                agent=agent,
+                domain=missing_domains[0],
+                message=message,
+                deps=deps,
+            )
+            out["cards"].append(handoff_card.model_dump())
+            out["summary"] = (
+                f"{out.get('summary', '')}\n\n"
+                f"（注：本消息中涉及的跨领域请求已为您生成【{target_name}】一键转交卡，点击即可在对应权限空间继续处理。）"
+            ).strip()
         return out
 
     # 5. General / Persona-driven Agent (Dynamic Token Budget across L1 + L2 + L3 Wiki)

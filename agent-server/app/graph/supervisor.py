@@ -338,6 +338,8 @@ async def _node_execute_subagents(state: AgentGraphState, config: RunnableConfig
     if session_summary_md:
         board.shared_facts["session_summary_md"] = session_summary_md
 
+    preferred = state.get("preferred_agent")
+    allow_handoff = bool(preferred and preferred != "supervisor")
     is_parallel = len(board.assignments) > 1
     sem = asyncio.Semaphore(max(1, deps.settings.supervisor_max_parallel_agents))
 
@@ -370,6 +372,7 @@ async def _node_execute_subagents(state: AgentGraphState, config: RunnableConfig
                 wiki_index=wiki_index,
                 recent_messages=recent_messages,
                 deps=local_deps,
+                allow_handoff=allow_handoff and not is_parallel,
             )
         if assignment.agent_id == "device_hand_agent":
             return await run_device_hand_subagent(message=msg, deps=local_deps)

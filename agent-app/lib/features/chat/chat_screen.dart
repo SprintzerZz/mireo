@@ -521,6 +521,30 @@ class _MessageBubble extends StatelessWidget {
                   );
                   onToast(msg);
                 },
+                onHandoff: (targetKey, forwardMessage) async {
+                  await store.openAgentRoom(targetKey);
+                  if (!context.mounted) return;
+                  Navigator.of(context).pushReplacement(
+                    MaterialPageRoute<void>(
+                      builder: (_) => AnimatedBuilder(
+                        animation: store,
+                        builder: (ctx, __) => ChatScreen(
+                          store: store,
+                          agentKey: targetKey,
+                          onEditAgent: targetKey == 'supervisor'
+                              ? null
+                              : () {
+                                  final a = store.findAgent(targetKey);
+                                  if (a != null) {
+                                    showAgentEditorSheet(ctx, store: store, existing: a);
+                                  }
+                                },
+                        ),
+                      ),
+                    ),
+                  );
+                  store.sendMessage(forwardMessage, preferredAgent: targetKey);
+                },
               ),
             ),
           ],

@@ -196,4 +196,64 @@ void main() {
     expect(confirmedMsgId, '9105');
     expect(confirmedVerdict, 'CONFIRMED_TARGET');
   });
+
+  testWidgets('AgentCardView renders agent_handoff_card and triggers onHandoff callback',
+      (tester) async {
+    String? targetKey;
+    String? forwardMsg;
+
+    const card = CardPayload(
+      cardId: 'card_handoff_1',
+      cardType: 'agent_handoff_card',
+      agentId: 'secretary_agent',
+      title: '建议转交给【租房法律顾问】处理',
+      severity: 'INFO',
+      data: {
+        'source_agent_key': 'secretary_agent',
+        'source_agent_name': '出行助手',
+        'target_agent_key': 'legal_agent',
+        'target_agent_name': '租房法律顾问',
+        'original_message': '帮我审查一下安寓家租房合同的押金有没有坑',
+        'reason': '当前专属智能体【出行助手】未获授租房合同与房东私聊审查权限。',
+      },
+      actions: [
+        CardAction(
+          type: 'handoff',
+          label: '转交给【租房法律顾问】',
+          payload: {
+            'target_agent_key': 'legal_agent',
+            'target_agent_name': '租房法律顾问',
+            'message': '帮我审查一下安寓家租房合同的押金有没有坑',
+          },
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: AgentCardView(
+            card: card,
+            approvalStates: const {},
+            onOpenUrl: (_) {},
+            onPrompt: (_) {},
+            onApprove: (_) {},
+            onReject: (_) {},
+            onFeedback: (_, __) {},
+            onHandoff: (tk, msg) {
+              targetKey = tk;
+              forwardMsg = msg;
+            },
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('建议转交给【租房法律顾问】处理'), findsOneWidget);
+    expect(find.text('出行助手'), findsOneWidget);
+    expect(find.text('租房法律顾问'), findsOneWidget);
+    await tester.tap(find.text('转交给【租房法律顾问】'));
+    expect(targetKey, 'legal_agent');
+    expect(forwardMsg, '帮我审查一下安寓家租房合同的押金有没有坑');
+  });
 }
