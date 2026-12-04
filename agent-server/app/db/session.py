@@ -28,6 +28,10 @@ def configure_database(settings: Settings | None = None) -> AsyncEngine:
     engine_kwargs: dict = {"echo": False, "pool_pre_ping": True}
     if cfg.database_url.startswith("sqlite"):
         engine_kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
+    elif cfg.database_url.startswith("postgresql"):
+        engine_kwargs["pool_size"] = max(2, cfg.db_pool_size)
+        engine_kwargs["max_overflow"] = max(0, cfg.db_max_overflow)
+        engine_kwargs["pool_recycle"] = 1800
     _engine = create_async_engine(cfg.database_url, **engine_kwargs)
     if cfg.database_url.startswith("sqlite"):
         @event.listens_for(_engine.sync_engine, "connect")
@@ -67,6 +71,13 @@ async def init_db() -> None:
     from app.db import models  # noqa: F401
 
     engine = get_engine()
+    if engine.dialect.name == "postgresql":
+        try:
+            async with engine.begin() as pg_conn:
+                await pg_conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+        except Exception:
+            # Allow running on PostgreSQL instances where pgvector extension is not installed yet
+            pass
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(_ensure_incremental_columns)

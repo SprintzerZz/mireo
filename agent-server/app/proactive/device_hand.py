@@ -23,10 +23,10 @@ class HandDeviceSession:
 
 
 class DeviceHandHub(NotificationHub):
-    """Bidirectional WebSocket hub supporting BOTH proactive pushes AND Android Hand RPC commands."""
+    """Bidirectional WebSocket hub supporting proactive pushes AND cross-node Android Hand RPC."""
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, cluster: Any | None = None) -> None:
+        super().__init__(cluster=cluster)
         self._devices: dict[int, dict[WebSocket, HandDeviceSession]] = {}
         self._pending_cmds: dict[str, asyncio.Future[dict[str, Any]]] = {}
 
@@ -99,6 +99,51 @@ class DeviceHandHub(NotificationHub):
             return True
         return False
 
+    async def resolve_command_result_distributed(
+        self, cmd_id: str, payload: dict[str, Any]
+    ) -> bool:
+        if self.resolve_command_result(cmd_id, payload):
+            return True
+        if self._cluster is not None and self._cluster.is_distributed:
+            await self._cluster.publish_bus_message(
+                {"type": "device_rpc_res", "cmd_id": cmd_id, "payload": payload}
+            )
+            return True
+        return False
+
+    async def handle_cluster_message(self, msg: dict[str, Any]) -> None:
+        mtype = msg.get("type")
+        if mtype == "user_push":
+            await super().handle_cluster_message(msg)
+            return
+        if mtype == "device_rpc_req":
+            user_id = int(msg["user_id"])
+            required_cap = msg.get("required_capability")
+            device = self.pick_hand_device(user_id, required_capability=required_cap)
+            if device is None:
+                return
+            frame = {
+                "event": "device_command",
+                "cmd_id": str(msg["cmd_id"]),
+                "command": str(msg["command"]),
+                "params": dict(msg.get("params") or {}),
+            }
+            try:
+                await device.ws.send_json(frame)
+            except Exception as exc:
+                self.disconnect(user_id, device.ws)
+                if self._cluster is not None:
+                    await self._cluster.publish_bus_message(
+                        {
+                            "type": "device_rpc_res",
+                            "cmd_id": str(msg["cmd_id"]),
+                            "payload": {"ok": False, "error": f"REMOTE_SEND_FAILED: {exc}"},
+                        }
+                    )
+            return
+        if mtype == "device_rpc_res" and msg.get("cmd_id"):
+            self.resolve_command_result(str(msg["cmd_id"]), dict(msg.get("payload") or {}))
+
     async def invoke_device_command(
         self,
         *,
@@ -110,6 +155,39 @@ class DeviceHandHub(NotificationHub):
     ) -> dict[str, Any]:
         device = self.pick_hand_device(user_id, required_capability=required_capability)
         if device is None:
+            # In multi-node Redis Pub/Sub mode, relay RPC to the peer node hosting this user's phone
+            if self._cluster is not None and self._cluster.is_distributed:
+                cmd_id = f"cmd_{uuid.uuid4().hex[:12]}"
+                loop = asyncio.get_running_loop()
+                fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+                self._pending_cmds[cmd_id] = fut
+                await self._cluster.publish_bus_message(
+                    {
+                        "type": "device_rpc_req",
+                        "user_id": user_id,
+                        "cmd_id": cmd_id,
+                        "command": command,
+                        "params": params or {},
+                        "required_capability": required_capability,
+                    }
+                )
+                try:
+                    result = await asyncio.wait_for(fut, timeout=timeout_seconds)
+                    return {
+                        "ok": bool(result.get("ok", True)),
+                        "cmd_id": cmd_id,
+                        "device_id": str(result.get("device_id") or "remote_peer_device"),
+                        "data": result.get("data", {}),
+                        "error": result.get("error"),
+                    }
+                except TimeoutError:
+                    self._pending_cmds.pop(cmd_id, None)
+                    return {
+                        "ok": False,
+                        "cmd_id": cmd_id,
+                        "error": "NO_ONLINE_DEVICE_OR_TIMEOUT",
+                        "message": f"未找到在线手机节点或跨节点执行 {command} 超时（>{timeout_seconds}s）。",
+                    }
             return {
                 "ok": False,
                 "error": "NO_ONLINE_DEVICE",

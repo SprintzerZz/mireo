@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     SmallInteger,
     String,
     Text,
@@ -330,3 +331,41 @@ class CustomAgent(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, onupdate=utc_now
     )
+
+
+class GraphCheckpoint(Base):
+    """Externalized LangGraph checkpoint storage (PostgreSQL / SQLite) for stateless horizontal scaling."""
+
+    __tablename__ = "pa_langgraph_checkpoint"
+    __table_args__ = (
+        Index("idx_pa_ckpt_thread_ns", "thread_id", "checkpoint_ns", "checkpoint_id"),
+    )
+
+    thread_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    checkpoint_ns: Mapped[str] = mapped_column(String(128), primary_key=True, default="")
+    checkpoint_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    parent_checkpoint_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    checkpoint_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    checkpoint_blob: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    metadata_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    metadata_blob: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class GraphCheckpointWrite(Base):
+    """Pending task writes associated with a persisted LangGraph checkpoint."""
+
+    __tablename__ = "pa_langgraph_write"
+    __table_args__ = (
+        Index("idx_pa_ckpt_write_lookup", "thread_id", "checkpoint_ns", "checkpoint_id"),
+    )
+
+    thread_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    checkpoint_ns: Mapped[str] = mapped_column(String(128), primary_key=True, default="")
+    checkpoint_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    task_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    idx: Mapped[int] = mapped_column(Integer, primary_key=True)
+    channel: Mapped[str] = mapped_column(String(128), nullable=False)
+    value_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    value_blob: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    task_path: Mapped[str] = mapped_column(String(256), default="")

@@ -22,8 +22,22 @@ class Settings(BaseSettings):
 
     # Storage & Cache
     database_url: str = "sqlite+aiosqlite:///./personal_agent_dev.db"
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
     redis_url: str = "redis://localhost:6379/0"
     redis_enabled: bool = False
+    redis_ws_channel: str = "pa:ws:broadcast"
+    node_id: str = ""
+
+    # LangGraph Checkpointer ("auto" -> PG if postgresql, Redis if redis_enabled, else BoundedMemory)
+    checkpointer_backend: Literal["auto", "postgres", "redis", "memory"] = "auto"
+    checkpointer_redis_ttl_seconds: int = 604800
+    checkpointer_memory_max_threads: int = 512
+
+    # Per-User Token Bucket Rate Limiting (protects LLM quota)
+    rate_limit_enabled: bool = True
+    rate_limit_chat_capacity: int = 20
+    rate_limit_chat_refill_per_sec: float = 0.5
 
     # Auth & Security
     jwt_secret: str = "dev-only-change-me-in-production-32bytes-min"
@@ -82,6 +96,8 @@ class Settings(BaseSettings):
     # Proactive Scheduler
     scheduler_enabled: bool = True
     scheduler_interval_seconds: int = 30
+    scheduler_lock_ttl_seconds: int = 25
+    nightly_lock_ttl_seconds: int = 1800
 
     @property
     def llm_enabled(self) -> bool:

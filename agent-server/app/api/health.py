@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request
 
+from app.db.session import get_engine
+
 router = APIRouter(tags=["health"])
 
 
@@ -10,10 +12,26 @@ async def health(request: Request):
     settings = request.app.state.settings
     mcp = request.app.state.mcp
     registry = request.app.state.registry
+    cluster = getattr(request.app.state, "cluster", None)
+    rate_limiter = getattr(request.app.state, "rate_limiter", None)
+    engine = get_engine()
     return {
         "status": "ok",
         "env": settings.app_env,
         "llm_enabled": settings.llm_enabled,
+        "scaling": {
+            "node_id": cluster.node_id if cluster is not None else "local",
+            "database_dialect": engine.dialect.name,
+            "checkpointer_backend": getattr(request.app.state, "checkpointer_backend", "memory"),
+            "redis_cluster_active": bool(cluster.is_distributed) if cluster is not None else False,
+            "ws_pubsub_channel": cluster.channel if cluster is not None else "",
+            "rate_limit": {
+                "enabled": bool(rate_limiter.enabled) if rate_limiter is not None else False,
+                "backend": rate_limiter.backend_name if rate_limiter is not None else "disabled",
+                "chat_capacity": settings.rate_limit_chat_capacity,
+                "chat_refill_per_sec": settings.rate_limit_chat_refill_per_sec,
+            },
+        },
         "memory": {
             "hybrid_retrieval": True,
             "embedding_enabled": request.app.state.embedder.enabled,

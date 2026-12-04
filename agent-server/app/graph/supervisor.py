@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
 from dataclasses import replace
 from typing import Any
 
 from langchain_core.runnables import RunnableConfig
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy import select
 
@@ -17,6 +15,7 @@ from app.graph.agents.custom_agent_runner import run_custom_agent
 from app.graph.agents.device_hand_agent import run_device_hand_subagent
 from app.graph.agents.legal_agent import run_legal_subagent
 from app.graph.agents.secretary_agent import run_secretary_subagent
+from app.graph.checkpointer import BoundedMemorySaver
 from app.graph.state import AgentGraphState, GraphRuntimeDeps
 from app.memory.conversation_memory import (
     compact_conversation_if_needed,
@@ -34,28 +33,6 @@ from app.proactive.scheduler import ensure_user_policy
 from app.schemas.cards import AgentAssignment, CardPayload, TaskBlackboard
 from app.security.crypto import mask_pii
 from app.utils.ids import next_id
-
-
-class BoundedMemorySaver(MemorySaver):
-    """LRU-bounded MemorySaver preventing unbounded thread checkpoint growth in long-lived workers."""
-
-    def __init__(self, max_threads: int = 512) -> None:
-        super().__init__()
-        self._max_threads = max(16, max_threads)
-        self._thread_lru: OrderedDict[str, None] = OrderedDict()
-
-    def put(self, config, checkpoint, metadata, new_versions):
-        thread_id = str((config.get("configurable") or {}).get("thread_id") or "")
-        if thread_id:
-            self._thread_lru[thread_id] = None
-            self._thread_lru.move_to_end(thread_id)
-            while len(self._thread_lru) > self._max_threads:
-                old_tid, _ = self._thread_lru.popitem(last=False)
-                self.storage.pop(old_tid, None)
-                self.writes = {
-                    k: v for k, v in self.writes.items() if not (isinstance(k, tuple) and k and k[0] == old_tid)
-                }
-        return super().put(config, checkpoint, metadata, new_versions)
 
 _LEGAL_KEYWORDS = (
     "租房", "合同", "房东", "押金", "退租", "违约金", "二房东", "转租",

@@ -16,6 +16,7 @@ from app.db.session import get_db
 from app.graph.state import GraphRuntimeDeps
 from app.schemas.cards import CardPayload, ChatRequest, ChatResponse
 from app.security.auth import get_current_user
+from app.security.rate_limit import enforce_chat_rate_limit
 from app.utils.ids import next_id
 
 router = APIRouter(prefix="/api/v1", tags=["chat"])
@@ -92,7 +93,8 @@ async def _run_chat_turn(
         trace_id=trace_id,
     )
     db.add(user_msg)
-    await db.flush()
+    # Commit user input before invoking graph so user messages survive downstream failures
+    await db.commit()
 
     deps = GraphRuntimeDeps(
         user_id=current_user.id,
@@ -151,6 +153,7 @@ async def chat_send(
     payload: ChatRequest,
     request: Request,
     current_user: User = Depends(get_current_user),
+    _rate_limit=Depends(enforce_chat_rate_limit),
     db: AsyncSession = Depends(get_db),
 ):
     return await _run_chat_turn(request=request, payload=payload, current_user=current_user, db=db)
@@ -161,6 +164,7 @@ async def chat_stream(
     payload: ChatRequest,
     request: Request,
     current_user: User = Depends(get_current_user),
+    _rate_limit=Depends(enforce_chat_rate_limit),
     db: AsyncSession = Depends(get_db),
 ):
     """SSE endpoint for smooth Flutter chat streaming (meta -> delta -> cards -> done)."""

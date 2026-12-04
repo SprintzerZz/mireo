@@ -26,10 +26,14 @@ SHANGHAI_TZ = timezone(timedelta(hours=8))
 
 
 class NotificationHub:
-    """In-memory WebSocket connection hub for real-time proactive card pushes to Flutter clients."""
+    """WebSocket connection hub with optional Redis Pub/Sub cross-node fan-out."""
 
-    def __init__(self) -> None:
+    def __init__(self, cluster: Any | None = None) -> None:
         self._sockets: dict[int, set[WebSocket]] = defaultdict(set)
+        self._cluster = cluster
+
+    def attach_cluster(self, cluster: Any | None) -> None:
+        self._cluster = cluster
 
     async def connect(self, user_id: int, ws: WebSocket) -> None:
         await ws.accept()
@@ -40,7 +44,7 @@ class NotificationHub:
         if not self._sockets[user_id]:
             self._sockets.pop(user_id, None)
 
-    async def push_to_user(self, user_id: int, event: dict[str, Any]) -> int:
+    async def deliver_local(self, user_id: int, event: dict[str, Any]) -> int:
         sockets = list(self._sockets.get(user_id, ()))
         delivered = 0
         for ws in sockets:
@@ -50,6 +54,18 @@ class NotificationHub:
             except Exception:
                 self.disconnect(user_id, ws)
         return delivered
+
+    async def push_to_user(self, user_id: int, event: dict[str, Any]) -> int:
+        delivered = await self.deliver_local(user_id, event)
+        if self._cluster is not None and self._cluster.is_distributed:
+            await self._cluster.publish_bus_message(
+                {"type": "user_push", "user_id": user_id, "event": event}
+            )
+        return delivered
+
+    async def handle_cluster_message(self, msg: dict[str, Any]) -> None:
+        if msg.get("type") == "user_push" and msg.get("user_id") is not None:
+            await self.deliver_local(int(msg["user_id"]), dict(msg.get("event") or {}))
 
 
 async def ensure_user_policy(db: AsyncSession, user_id: int) -> UserPolicy:
@@ -254,12 +270,14 @@ class ProactiveSchedulerService:
         settings: Any = None,
         embedder: Any = None,
         mcp: Any = None,
+        cluster: Any = None,
     ) -> None:
         self._hub = hub
         self._interval = interval_seconds
         self._settings = settings
         self._embedder = embedder
         self._mcp = mcp
+        self._cluster = cluster
         self._scheduler = AsyncIOScheduler()
 
     def start(self) -> None:
@@ -288,6 +306,21 @@ class ProactiveSchedulerService:
             self._scheduler.shutdown(wait=False)
 
     async def _tick(self) -> None:
+        if self._cluster is not None:
+            lock_ttl = (
+                int(self._settings.scheduler_lock_ttl_seconds)
+                if self._settings is not None
+                else max(10, self._interval - 2)
+            )
+            async with self._cluster.distributed_lock("scheduler:tick", ttl_seconds=lock_ttl) as acquired:
+                if not acquired:
+                    logger.debug("Skipped scheduler tick: distributed lock held by peer node")
+                    return
+                await self._run_tick_body()
+            return
+        await self._run_tick_body()
+
+    async def _run_tick_body(self) -> None:
         from app.agents.manager import normalize_schedule, run_agent_daily_brief
         from app.db.models import CustomAgent
 
@@ -333,6 +366,23 @@ class ProactiveSchedulerService:
             logger.exception("Proactive reminder scan error")
 
     async def _nightly_tick(self) -> None:
+        if self._cluster is not None:
+            nightly_ttl = (
+                int(self._settings.nightly_lock_ttl_seconds)
+                if self._settings is not None
+                else 1800
+            )
+            async with self._cluster.distributed_lock(
+                "scheduler:nightly", ttl_seconds=nightly_ttl
+            ) as acquired:
+                if not acquired:
+                    logger.info("Skipped nightly consolidation: distributed lock held by peer node")
+                    return
+                await self._run_nightly_body()
+            return
+        await self._run_nightly_body()
+
+    async def _run_nightly_body(self) -> None:
         from app.memory.nightly_consolidator import run_nightly_consolidation_all_users
 
         factory = get_session_factory()

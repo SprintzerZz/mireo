@@ -23,17 +23,24 @@ from app.config import Settings, get_settings
 from app.connectors.boxim_client import BoxIMClient
 from app.connectors.mcp_manager import MCPClientManager
 from app.db.session import configure_database, dispose_db, init_db
+from app.graph.checkpointer import build_checkpointer
 from app.graph.registry import build_default_registry
 from app.graph.supervisor import compile_supervisor_graph
+from app.infra.redis_cluster import RedisClusterCoordinator
 from app.memory.embeddings import EmbeddingService
 from app.proactive.device_hand import DeviceHandHub
 from app.proactive.scheduler import ProactiveSchedulerService
 from app.security.auth import decode_access_token
+from app.security.rate_limit import UserTokenBucketLimiter
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
-def create_app(settings_override: Settings | None = None) -> FastAPI:
+def create_app(
+    settings_override: Settings | None = None,
+    *,
+    redis_client_override=None,
+) -> FastAPI:
     settings = settings_override or get_settings()
 
     @asynccontextmanager
@@ -41,28 +48,48 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         configure_database(settings)
         await init_db()
 
+        cluster = RedisClusterCoordinator(settings)
+        await cluster.startup(redis_client_override=redis_client_override)
+
         mcp = MCPClientManager(settings)
         await mcp.startup()
 
         boxim = BoxIMClient(settings)
         embedder = EmbeddingService(settings)
-        hub = DeviceHandHub()
+        hub = DeviceHandHub(cluster=cluster)
+        if cluster.is_distributed:
+            await cluster.start_subscriber(hub.handle_cluster_message)
+
+        checkpointer, checkpointer_backend = build_checkpointer(
+            settings, redis_client=cluster.client
+        )
+        rate_limiter = UserTokenBucketLimiter(
+            enabled=settings.rate_limit_enabled,
+            capacity=settings.rate_limit_chat_capacity,
+            refill_per_sec=settings.rate_limit_chat_refill_per_sec,
+            redis_client=cluster.client,
+        )
         scheduler = ProactiveSchedulerService(
             hub=hub,
             interval_seconds=settings.scheduler_interval_seconds,
             settings=settings,
             embedder=embedder,
             mcp=mcp,
+            cluster=cluster,
         )
         if settings.scheduler_enabled:
             scheduler.start()
 
         app.state.settings = settings
+        app.state.cluster = cluster
         app.state.mcp = mcp
         app.state.boxim = boxim
         app.state.embedder = embedder
         app.state.registry = build_default_registry()
-        app.state.graph = compile_supervisor_graph()
+        app.state.checkpointer = checkpointer
+        app.state.checkpointer_backend = checkpointer_backend
+        app.state.rate_limiter = rate_limiter
+        app.state.graph = compile_supervisor_graph(checkpointer=checkpointer)
         app.state.hub = hub
         app.state.scheduler = scheduler
 
@@ -70,6 +97,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             yield
         finally:
             scheduler.shutdown()
+            await cluster.shutdown()
             await embedder.aclose()
             await boxim.aclose()
             await mcp.shutdown()
@@ -77,7 +105,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="Personal Agent Server",
-        version="0.2.0",
+        version="0.3.0",
         description="Multi-agent Personal Agent backend (FastAPI + LangGraph + MCP + Android Hand)",
         lifespan=lifespan,
     )
@@ -146,7 +174,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
                         platform=msg.get("platform"),
                     )
                 elif mtype == "device_command_result" and msg.get("cmd_id"):
-                    hub.resolve_command_result(str(msg["cmd_id"]), msg)
+                    await hub.resolve_command_result_distributed(str(msg["cmd_id"]), msg)
         except WebSocketDisconnect:
             hub.disconnect(user_id, websocket)
 
