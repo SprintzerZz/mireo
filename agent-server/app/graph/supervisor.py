@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import replace
 from typing import Any
 
@@ -16,6 +17,12 @@ from app.graph.agents.device_hand_agent import run_device_hand_subagent
 from app.graph.agents.legal_agent import run_legal_subagent
 from app.graph.agents.secretary_agent import run_secretary_subagent
 from app.graph.checkpointer import BoundedMemorySaver
+from app.graph.dag_scheduler import (
+    DAGCycleError,
+    build_execution_waves,
+    evaluate_dependency_gate,
+    infer_dag_dependencies,
+)
 from app.graph.state import AgentGraphState, GraphRuntimeDeps
 from app.memory.conversation_memory import (
     compact_conversation_if_needed,
@@ -33,6 +40,8 @@ from app.proactive.scheduler import ensure_user_policy
 from app.schemas.cards import AgentAssignment, CardPayload, TaskBlackboard
 from app.security.crypto import mask_pii
 from app.utils.ids import next_id
+
+logger = logging.getLogger(__name__)
 
 _LEGAL_KEYWORDS = (
     "租房", "合同", "房东", "押金", "退租", "违约金", "二房东", "转租",
@@ -292,12 +301,26 @@ async def _node_plan_route(state: AgentGraphState, config: RunnableConfig) -> Ag
         )
         for aid in selected
     ]
+    assignments = infer_dag_dependencies(
+        assignments,
+        message=msg,
+        wiki_index=state.get("wiki_index") or [],
+        followup_context=followup,
+        agent_meta_map=agent_meta_map,
+    )
+    try:
+        planned_waves = [[a.task_id for a in wave] for wave in build_execution_waves(assignments)]
+    except DAGCycleError as exc:
+        logger.error("Cycle detected during DAG planning (%s); flattening waves", exc)
+        planned_waves = [[a.task_id for a in assignments]]
+
     board = TaskBlackboard(
         task_id=f"task_{next_id()}",
         user_id=deps.user_id,
         root_goal=mask_pii(msg),
         shared_facts=dict(followup),
         assignments=assignments,
+        execution_waves=planned_waves,
     )
     return {
         "selected_agents": selected,
@@ -317,7 +340,7 @@ async def _node_execute_subagents(state: AgentGraphState, config: RunnableConfig
 
     preferred = state.get("preferred_agent")
     allow_handoff = bool(preferred and preferred != "supervisor")
-    is_parallel = len(board.assignments) > 1
+    is_multi_agent = len(board.assignments) > 1
     sem = asyncio.Semaphore(max(1, deps.settings.supervisor_max_parallel_agents))
 
     async def _dispatch_with_deps(
@@ -349,7 +372,7 @@ async def _node_execute_subagents(state: AgentGraphState, config: RunnableConfig
                 wiki_index=wiki_index,
                 recent_messages=recent_messages,
                 deps=local_deps,
-                allow_handoff=allow_handoff and not is_parallel,
+                allow_handoff=allow_handoff and not is_multi_agent,
             )
         if assignment.agent_id == "device_hand_agent":
             return await run_device_hand_subagent(message=msg, deps=local_deps)
@@ -374,11 +397,14 @@ async def _node_execute_subagents(state: AgentGraphState, config: RunnableConfig
             "pending_approvals": [],
         }
 
-    async def _run_one(assignment: AgentAssignment) -> tuple[AgentAssignment, dict[str, Any]]:
+    async def _run_one(
+        assignment: AgentAssignment, *, isolate_session: bool
+    ) -> tuple[AgentAssignment, dict[str, Any]]:
         assignment.status = "running"
+        failed = False
         async with sem:
             try:
-                if is_parallel:
+                if isolate_session:
                     # Isolate AsyncSession per concurrent sub-agent (prevents PG asyncpg concurrent session error)
                     factory = get_session_factory()
                     async with factory() as branch_db:
@@ -394,6 +420,7 @@ async def _node_execute_subagents(state: AgentGraphState, config: RunnableConfig
                         timeout=25.0,
                     )
             except TimeoutError:
+                failed = True
                 out = {
                     "summary": f"子 Agent（{assignment.agent_id}）调用超时已自动降级。",
                     "artifacts": {"error": "TIMEOUT"},
@@ -401,6 +428,7 @@ async def _node_execute_subagents(state: AgentGraphState, config: RunnableConfig
                     "pending_approvals": [],
                 }
             except Exception as exc:
+                failed = True
                 out = {
                     "summary": f"子 Agent（{assignment.agent_id}）执行异常已降级：{exc}",
                     "artifacts": {"error": str(exc)},
@@ -410,15 +438,54 @@ async def _node_execute_subagents(state: AgentGraphState, config: RunnableConfig
 
         assignment.summary = out.get("summary", "")
         assignment.output_artifacts = out.get("artifacts", {})
-        assignment.status = "waiting_approval" if out.get("pending_approvals") else "done"
+        if failed:
+            assignment.status = "failed"
+        elif out.get("pending_approvals"):
+            assignment.status = "waiting_approval"
+        else:
+            assignment.status = "done"
         return assignment, out
 
-    executed = await asyncio.gather(*(_run_one(a) for a in board.assignments))
+    try:
+        waves = build_execution_waves(board.assignments)
+    except DAGCycleError as exc:
+        logger.error("DAG cycle rejected at execution time (%s); falling back to single wave", exc)
+        waves = [board.assignments]
+
+    board.execution_waves = [[a.task_id for a in wave] for wave in waves]
+    by_id = {a.task_id: a for a in board.assignments}
     merged_cards: list[CardPayload] = []
-    for _, out in executed:
-        for raw_card in out.get("cards", []):
-            merged_cards.append(CardPayload.model_validate(raw_card))
-        board.pending_approvals.extend(out.get("pending_approvals", []))
+
+    # Execute DAG wave-by-wave: independent tasks within a wave run in parallel via asyncio.gather;
+    # downstream waves wait for upstream shared_facts & pass through the dependency gate.
+    for wave in waves:
+        runnable: list[AgentAssignment] = []
+        for assignment in wave:
+            gate = evaluate_dependency_gate(
+                assignment, by_id=by_id, shared_facts=board.shared_facts
+            )
+            if not gate.ready:
+                assignment.status = "degraded"
+                assignment.summary = gate.reason
+                assignment.output_artifacts = {
+                    "degraded_by_dag_gate": True,
+                    "missing_facts": list(gate.missing_facts),
+                    "blocked_upstreams": list(gate.blocked_upstreams),
+                }
+            else:
+                runnable.append(assignment)
+
+        if not runnable:
+            continue
+
+        isolate_session = len(runnable) > 1
+        executed = await asyncio.gather(
+            *(_run_one(a, isolate_session=isolate_session) for a in runnable)
+        )
+        for _, out in executed:
+            for raw_card in out.get("cards", []):
+                merged_cards.append(CardPayload.model_validate(raw_card))
+            board.pending_approvals.extend(out.get("pending_approvals", []))
 
     board.cards = merged_cards
     return {"blackboard": board.model_dump()}

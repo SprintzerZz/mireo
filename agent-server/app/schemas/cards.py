@@ -49,10 +49,14 @@ class CardPayload(BaseModel):
 
 
 class AgentAssignment(BaseModel):
+    task_id: str = ""
     agent_id: str
     objective: str
     allowed_scopes: list[str] = Field(default_factory=list)
-    status: Literal["pending", "running", "waiting_approval", "done", "failed"] = "pending"
+    depends_on: list[str] = Field(default_factory=list)
+    required_facts: list[str] = Field(default_factory=list)
+    wave_index: int = 0
+    status: Literal["pending", "running", "waiting_approval", "done", "degraded", "failed"] = "pending"
     summary: str | None = None
     output_artifacts: dict[str, Any] = Field(default_factory=dict)
 
@@ -63,6 +67,7 @@ class TaskBlackboard(BaseModel):
     root_goal: str
     shared_facts: dict[str, Any] = Field(default_factory=dict)
     assignments: list[AgentAssignment] = Field(default_factory=list)
+    execution_waves: list[list[str]] = Field(default_factory=list)
     pending_approvals: list[dict[str, Any]] = Field(default_factory=list)
     cards: list[CardPayload] = Field(default_factory=list)
 

@@ -347,10 +347,10 @@ def _extract_route(
         dest = mentioned[0]
         origin = "上海" if dest == default_home else default_home
         return origin, dest
+    if shared_facts.get("target_city"):
+        return default_home, str(shared_facts["target_city"]).rstrip("市")
     if shared_facts.get("last_origin") and shared_facts.get("last_destination"):
         return str(shared_facts["last_origin"]), str(shared_facts["last_destination"])
-    if shared_facts.get("target_city"):
-        return default_home, str(shared_facts["target_city"])
     return default_home, "上海"
 
 
@@ -366,6 +366,8 @@ def _extract_weather_city(
     mentioned = [c for c in _KNOWN_CITIES if c in text]
     if mentioned:
         return mentioned[-1]
+    if shared_facts.get("target_city"):
+        return str(shared_facts["target_city"]).rstrip("市")
     if any(k in text for k in ("那边", "那里", "当地")) and shared_facts.get("last_destination"):
         return str(shared_facts["last_destination"]).rstrip("东南西北虹桥站")
     if shared_facts.get("is_followup") and shared_facts.get("last_weather_city"):

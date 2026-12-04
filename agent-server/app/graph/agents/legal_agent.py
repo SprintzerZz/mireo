@@ -167,9 +167,11 @@ async def run_legal_subagent(
         embedder=deps.embedder,
     )
 
-    # Share target city back onto TaskBlackboard so parallel Secretary Sub-Agent can use it
-    if h.get("city"):
-        shared_facts["target_city"] = h["city"]
+    # Share normalized target city onto TaskBlackboard so downstream DAG Wave 2 Sub-Agent uses it
+    raw_city = str(h.get("city") or "").strip()
+    if raw_city:
+        shared_facts["target_city"] = raw_city.rstrip("市")
+        shared_facts["contract_id"] = str(cid)
 
     card_actions: list[CardAction] = []
     for item in analysis.pending_confirmations[:2]:

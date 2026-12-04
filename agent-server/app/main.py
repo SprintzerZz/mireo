@@ -105,7 +105,7 @@ def create_app(
 
     app = FastAPI(
         title="Personal Agent Server",
-        version="0.3.0",
+        version="0.3.1",
         description="Multi-agent Personal Agent backend (FastAPI + LangGraph + MCP + Android Hand)",
         lifespan=lifespan,
     )

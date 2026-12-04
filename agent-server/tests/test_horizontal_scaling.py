@@ -501,7 +501,10 @@ async def test_per_user_token_bucket_rate_limit_end_to_end(tmp_path):
         rate_limit_chat_refill_per_sec=0.0,
         scheduler_enabled=False,
         mcp_12306_enabled=False,
+        mcp_weather_enabled=False,
         weather_open_meteo_fallback=False,
+        llm_api_key="",
+        embedding_enabled=False,
     )
     app = create_app(settings, redis_client_override=shared_redis)
     async with app.router.lifespan_context(app):
