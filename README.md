@@ -1,19 +1,22 @@
 # Mireo
 
-> **Mireo**（*Memory + Relay*）— 独立多子智能体（Multi-Agent）个人助手端云平台，基于 **FastAPI + LangGraph + MCP 热插拔 + 四层实体记忆 + SentinelGate + Flutter** 构建，支持与 **anyujia（安寓家）** 等外部应用通过标准 OAuth 2.0 PKCE、只读 Open API、签名 Webhook 与双向 DeepLink 安全联动。
+> **Mireo**（*Memory + Relay*）— 独立多子智能体（Multi-Agent）个人助手平台，提供 **「端云协同版（`agent-app` + `agent-server`）」** 与 **「手机纯离线本地版（`mireo-offline-app`，默认接入零剪枝 `Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV`）」** 双形态。基于 **FastAPI + LangGraph DAG + 动态热插拔 MCP + 四层实体记忆 + SentinelGate + Flutter / Android 原生桥接** 构建，支持与 **anyujia（安寓家）** 等外部应用通过标准 OAuth 2.0 PKCE、只读 Open API、签名 Webhook 与双向 DeepLink 安全联动。
 
 ---
 
 ## 一、项目简介
 
-**Mireo** 是一个面向真实个人生活与高频移动场景的**独立多智能体个人总管平台**。它采用 **「1 个 Supervisor 总控大脑 + N 个领域 Sub-Agent + 端侧手机长手」** 架构，打破传统单模型聊天框「工具幻觉高、跨场景失忆、写操作不安全、外部生态紧耦合」的瓶颈：
+**Mireo** 是一个面向真实个人生活、强隐私与高频移动场景的**独立多智能体个人总管平台**。它采用 **「1 个 Supervisor 总控大脑 + N 个领域 Sub-Agent + 端侧手机长手 + 可选手机纯离线本地推理引擎」** 架构，打破传统单模型聊天框「工具幻觉高、跨场景失忆、写操作不安全、隐私被迫上云、外部生态紧耦合」的瓶颈：
 
 - **统一私人总管（Supervisor）与专属子智能体空间**：
   - **秘书助手（`secretary_agent`）**：接入 `12306-mcp`、天气 MCP（支持免 Key Open-Meteo 自动降级），覆盖高铁查票、12306 短信解析建行程、发车/看房/交租主动提醒；
   - **法律顾问（`legal_agent`）**：经用户 OAuth 2.0 PKCE 授权连接 **anyujia（安寓家）**，交叉核验**房东脱敏信用 + 房源信息 + 电子/粘贴合同 + 房东租客私聊记录**四维证据，识别口头承诺与书面条款冲突、二房东与霸王条款风险；
   - **手机长手（`device_hand_agent`）**：基于 Android 无障碍服务与双向 WebSocket RPC，支持只读看屏（L1 自动放行）与跨 App 点击/输入规划（L3 强制 Sentinel 审批）；
   - **自定义专属 Agent**：用户可按模板或自定义 Prompt/能力组合创建独立智能体，并在独立聊天室内遵循最小权限与记忆命名空间隔离。
-- **独立双端 App 联动**：仓库包含 `agent-app`（Mireo 独立客户端）与 `anyujia-app`（anyujia 安寓家联动客户端），均基于 Flutter 构建，通过统一富交互卡片协议（`CardPayload`）和双向 DeepLink 无缝跳转。
+- **三端独立 Flutter App 形态（支持同机共存）**：
+  - `agent-app`（`com.personalagent.personal_agent_app`）：**Mireo 端云版**，对接 `agent-server` 实现完整多智能体 DAG 编排、MCP 热插拔、主动推送与 `anyujia` 联动；
+  - `mireo-offline-app`（`com.mireo.offline`）：**Mireo 本地离线版**，零云端、支持飞行模式运行，默认接入 **`Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV`**（256/256 零剪枝满血专家），数据永不出机；
+  - `anyujia-app`：**anyujia（安寓家）联动客户端**，通过统一富交互卡片协议（`CardPayload`）与双向 DeepLink 和 Mireo 无缝跳转。
 
 ---
 
@@ -21,8 +24,15 @@
 
 ```mermaid
 flowchart TD
-    subgraph Client["移动端 App (Flutter / Android)"]
-        AgentApp["Mireo App\nSSE 流式对话 / 富交互卡片 / 记忆 Wiki / 授权中心"]
+    subgraph OfflineClient["手机纯离线本地形态 (mireo-offline-app · com.mireo.offline)"]
+        OfflineApp["Mireo 本地离线版\n零云端多智能体 / 本机 BM25 Wiki / 离线12306与合同初审"]
+        AirGap["AirGapGuard 回环锁 + 本地 PII 脱敏\n严格仅放行 127.0.0.1 / localhost"]
+        NativeBridge["Android 原生桥接 (LocalLlmBridgePlugin)\nRAM·i8mm 体检 / GGUF 校验 / quanta_core 进程托管"]
+        OnDeviceLLM["Tarkh v1.1.0 / llama-server (127.0.0.1:18099)\nQwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV + DFlash2"]
+    end
+
+    subgraph Client["端云协同移动端 App (Flutter / Android)"]
+        AgentApp["Mireo 端云版 App\nSSE 流式对话 / 富交互卡片 / 记忆 Wiki / 授权中心"]
         HandSvc["Android 端侧能力\n无障碍长手服务 / 通知栏无感捕获 / DeepLink"]
         AnyujiaApp["anyujia（安寓家）App\nOAuth2 PKCE 授权页 / 房源合同 / 私聊"]
     end
@@ -33,6 +43,7 @@ flowchart TD
         WSHub["跨节点双向 WebSocket Hub (/ws/notifications)"]
         Webhook["HMAC-SHA256 签名 Webhook + 原子幂等去重"]
         MCPAdmin["MCP 热插拔控制面 (/api/v1/mcp/*)"]
+        LocalLLMApi["本地 Tarkh / USB-C 推理接口 (/api/v1/local-llm/*)"]
     end
 
     subgraph Brain["多智能体编排与安全执行引擎 (LangGraph)"]
@@ -55,6 +66,10 @@ flowchart TD
         MCPServers["动态 MCP Servers\n12306-mcp / 天气 / 高德地图 / 第三方 HTTP·SSE·Stdio"]
     end
 
+    OfflineApp --> AirGap --> OnDeviceLLM
+    OfflineApp <--> NativeBridge
+    NativeBridge -. "托管启动/扫盘绑定" .-> OnDeviceLLM
+
     AgentApp <--> ChatSSE
     AgentApp <--> WSHub
     HandSvc <--> WSHub
@@ -62,6 +77,7 @@ flowchart TD
     AnyujiaAPI -. "签名 Webhook" .-> Webhook
 
     ChatSSE --> Auth --> Sup
+    LocalLLMApi -. "USB-C / 本机回环免 Key 推理" .-> OnDeviceLLM
     Sup --> DAG --> Board --> SubAgents
     SubAgents --> Sentinel
     SubAgents <--> Memory
@@ -117,6 +133,18 @@ flowchart TD
 - **外部化状态 Checkpointer**：支持 `auto` 自动路由（PostgreSQL → `SQLAlchemyCheckpointSaver`；Redis → `RedisCheckpointSaver` 带 TTL；本地零依赖降级 → `BoundedMemorySaver(512)` LRU 防 OOM）。
 - **跨节点实时通道与调度防重**：WebSocket 主动推送与 Android 长手 RPC 通过 Redis Pub/Sub 透明跨节点转发；APScheduler 定时巡检与夜间任务采用 `SET NX PX` + **Lua CAS Fencing Token** 分布式锁防止多实例重复执行；对话接口内置 Redis Lua 原子用户级令牌桶限流（超限返回 HTTP `429` + `Retry-After`）。
 
+### 3.7 手机纯离线本地推理架构（`mireo-offline-app` × `Qwen4-35B-A3B 256E-Q2-PV`）
+- **默认接入零剪枝满血旗舰量化权重**：针对极端私密与断网场景，独立提供 `mireo-offline-app`（包名 `com.mireo.offline`），默认绑定 `RTorney/Qwen4-35B-A3B-Tarkh-Mobile-GGUF` 的 **`Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf`**（保留全部 **256/256 专家、0% 剪枝**，文件总大小 `21.63 GiB`，活跃内存 `10.90 GiB` + 闪存流式 `Q4_0` PLE `10.73 GiB / 0 MB RAM`，盲测 PPL `9.71` 仅距 BF16 原版 +1.4%，支持 `qwen4-dflash2-q4.pack` 212 MiB 无损投机加速与 `mmproj-Qwen4-35B-A3B-Q8_0.gguf` 视觉模块，推荐 16GB+ RAM Android ARM64 旗舰机）。
+- **双重 Air-Gap 回环隔离与本地隐私保险箱**：
+  - 应用层 `AirGapGuard` + Android `network_security_config.xml` 强制仅放行 `127.0.0.1` / `localhost` / `::1` 回环通信，彻底杜绝数据误传公网；
+  - 支持入模前本机 PII（手机号/身份证/银行卡）自动脱敏，以及一键彻底擦除本机聊天、Wiki 与行程数据。
+- **统一端侧接口与 Android 原生桥接**：
+  - Flutter 层提供统一 `LocalLlmEngine` 抽象与 `TarkhLoopbackEngine`（OpenAI 兼容 SSE 流式推理、`/v1/models` 优先锁定 `256E-Q2-PV`、首字延迟与 `tok/s` 统计、随时中断生成）；
+  - Kotlin 原生桥接 `LocalLlmBridgePlugin`（`MethodChannel('com.mireo.offline/llm')` + `EventChannel('com.mireo.offline/llm_events')`）负责硬件体检（总/可用 RAM、剩余存储、ARM64 ABI、`/proc/cpuinfo` `i8mm`/SDOT/FP16）、本地 `.gguf`/`.pack` 扫盘与 4 字节 GGUF 魔数头校验、自动绑定 `256E-Q2-PV` 权重包、托管启停 `quanta_core` / `llama-server` 进程与一键唤起 Tarkh App。
+- **零模型离线工具兜底 & 后端免 Key 本地/USB-C 通道**：
+  - 手机未启动大模型时自动降级为纯本地规则引擎（本机 BM25 Entity Wiki 检索、离线 12306 短信解析建行程、《民法典》租房霸王条款初审）；
+  - `agent-server` 同步支持 `LLM_PROVIDER=local_tarkh | local_llama` 免云端 `LLM_API_KEY` 直连手机 Tarkh USB-C 映射端口（默认 `http://127.0.0.1:18099/v1`），并提供 `/api/v1/local-llm/*` 档位查询、硬件推荐、回环探活与运行时热切换接口。
+
 ---
 
 ## 四、技术选型总览
@@ -124,11 +152,12 @@ flowchart TD
 | 分层 | 核心技术栈 | 职责说明 |
 | :--- | :--- | :--- |
 | **Agent 后端框架** | Python 3.12+ / FastAPI / Pydantic v2 / Uvicorn | 异步 REST、SSE 流式对话、双向 WebSocket 与强类型卡片契约 |
-| **多智能体编排** | LangGraph / LangChain Core & OpenAI 兼容层 | Supervisor 状态图、DAG 波次调度、Checkpointer 与多级模型路由 |
+| **多智能体编排** | LangGraph / LangChain Core & OpenAI 兼容层 | Supervisor 状态图、DAG 波次调度、Checkpointer 与云端/本地模型路由 |
 | **动态工具生态** | MCP (Model Context Protocol: HTTP / SSE / Stdio) | 热插拔工具连接池、JSON Schema 自动转换与 L3 HITL 安全兜底 |
 | **数据存储与检索** | PostgreSQL 16 (`pgvector`) / SQLite (`aiosqlite`) / SQLAlchemy 2.0 | 业务数据、Entity Wiki 语义检索、Checkpointer 与动态 MCP 配置表 |
 | **缓存与集群协同** | Redis 7 / APScheduler | 跨节点 WS & MCP Pub/Sub、Lua 分布式锁、原子令牌桶限流 |
-| **移动端客户端** | Flutter (Dart 3) / Android Accessibility & NotificationListener | `agent-app` 个人助手客户端与 `anyujia-app` 联动客户端 |
+| **手机纯离线推理** | Tarkh v1.1.0 (`quanta_core`) / `llama.cpp` / `Qwen4-35B-A3B 256E-Q2-PV` | 零剪枝 256 专家端侧推理、Air-Gap 回环锁、Android 原生硬件与 GGUF 桥接 |
+| **移动端客户端** | Flutter (Dart 3) / Android Accessibility & NotificationListener | `agent-app`（端云版）、`mireo-offline-app`（本地离线版）、`anyujia-app`（联动端） |
 | **外部联动生态** | `anyujia`（安寓家）开放平台 | OAuth 2.0 PKCE、四维只读 Open API、Outbox 签名 Webhook、DeepLink |
 
 ---
@@ -141,6 +170,7 @@ flowchart TD
 | **Phase 2** | **`anyujia` 联动与法律风控** | `anyujia` OAuth 2.0 PKCE 授权与自动刷新、四维只读证据包与《民法典》规则冲突比对、1 房东 N 房源证据隔离与人工核实闭环、HMAC 签名 Webhook 预警 | 已完成 |
 | **Phase 3** | **四层记忆、长手与安全护栏** | L1~L4 实体 Wiki 记忆 + Hybrid 混合检索 + 动态 Token 预算、自定义专属 Agent 中心、跨 Agent 显式 Handoff 卡、`SentinelGate` L0~L3 门禁与 Android 双向长手 RPC | 已完成 |
 | **Phase 4** | **集群扩展、DAG 与 MCP 热插拔** | PG/Redis 外部化 Checkpointer、Redis Pub/Sub 跨节点总线与 Lua 分布式锁/令牌桶、DAG 依赖感知波次调度、DB 动态 MCP 热插拔 + 集群同步 + 未定级 L3 兜底 | 已完成 |
+| **Phase 4.5** | **手机纯离线本地版与 `256E-Q2-PV` 接入** | 独立 `mireo-offline-app`（Air-Gap 回环锁 + Android 原生硬件/GGUF 桥接 + 本机 BM25 Wiki 与离线工具 + 默认接入 `Qwen4-35B-A3B 256E-Q2-PV`）、`agent-server` 免 Key 本地 Tarkh/USB-C 推理接口 | 已完成 |
 | **Phase 5** | **多模态与生态开放演进** | 拍照合同 OCR / 微信聊天截图多模态取证、Langfuse / OpenTelemetry 生产级全链路可观测、自动化回归评测看板与更多生活/效率 MCP 插件市场 | 规划中 |
 
 ---
@@ -156,17 +186,22 @@ mireo/
 │   └── init/001_schema.sql      # PostgreSQL 初始化 DDL（含动态 MCP 配置表）
 ├── agent-server/                # Python 多智能体后端服务
 │   ├── app/
-│   │   ├── api/                 # auth / chat / agents / approvals / connectors / mcp / wiki / health
+│   │   ├── api/                 # auth / chat / agents / approvals / connectors / mcp / local_llm / wiki / health
 │   │   ├── connectors/          # boxim_client(anyujia) / mcp_manager(热插拔) / mcp_tools(Schema+门禁) / sms_parser
-│   │   ├── graph/               # supervisor / dag_scheduler / registry / checkpointer / sub-agents
+│   │   ├── graph/               # supervisor / dag_scheduler / llm(云端+本地Tarkh路由) / registry / checkpointer / sub-agents
 │   │   ├── infra/               # redis_cluster (双通道 Pub/Sub + Lua CAS 分布式锁)
 │   │   ├── memory/              # 四层记忆引擎、Hybrid 检索、Token 预算、夜间归并
 │   │   ├── proactive/           # 主动提醒调度、Android 通知捕获、双向 DeviceHandHub
 │   │   └── security/            # SentinelGate、JWT、AES-256-GCM 加密、PII 脱敏、令牌桶限流
 │   ├── evals/                   # 离线评测与性能基准脚本
-│   └── tests/                   # 端到端与模块自动化测试套件
-├── agent-app/                   # Mireo 独立 Flutter 客户端（含 Android 长手原生桥接）
-├── mireo-offline-app/           # Mireo（本地离线版）独立 Flutter 客户端（零云端 · Tarkh/llama.cpp 回环 + Android GGUF 桥接）
+│   └── tests/                   # 端到端与模块自动化测试套件（含 test_local_llm.py）
+├── agent-app/                   # Mireo 端云版 Flutter 客户端（含 Android 长手原生桥接）
+├── mireo-offline-app/           # Mireo 本地离线版 Flutter 客户端（com.mireo.offline，默认接入 256E-Q2-PV）
+│   ├── android/.../LocalLlmBridgePlugin.kt  # Android 原生 RAM/i8mm 体检、GGUF 校验与进程托管桥接
+│   ├── lib/core/llm/            # AirGapGuard / LocalLlmEngine / TarkhLoopbackEngine / AndroidLocalLlmBridge
+│   ├── lib/core/memory/         # 本机 BM25 Entity Wiki 存储与检索
+│   ├── lib/core/tools/          # 离线 12306 短信解析 & 《民法典》租房合同初审规则引擎
+│   └── lib/features/            # 本地总管 / 离线流式对话 / 离线记忆与行程 / 端侧 256E-Q2-PV 模型与隐私保险箱
 └── anyujia-app/                 # anyujia（安寓家）Flutter 联动客户端
 ```
 
@@ -175,11 +210,12 @@ mireo/
 ## 七、快速启动与安装
 
 ### 1. 安装 Android 客户端（APK）
-直接前往本仓库右侧 **[Releases](../../releases)** 下载预编译好的 Android 安装包：
-- `personal-agent-v0.4.0-android.apk`：Mireo 个人智能体 App
+前往本仓库右侧 **[Releases](../../releases)** 下载预编译安装包，或本地构建离线版 APK：
+- `personal-agent-v0.4.0-android.apk`：Mireo 端云版 App（`com.personalagent.personal_agent_app`）
 - `anyujia-v0.4.0-android.apk`：anyujia（安寓家）租房联动 App
+- `mireo-offline-app`（`com.mireo.offline`，源码构建）：**Mireo 本地离线版 App**，可与端云版同机共存
 
-> 两个客户端均支持在登录页 / 连接页运行时修改后端服务端地址，方便连接局域网或云服务器。
+> 端云版客户端均支持在登录页 / 连接页运行时修改后端服务端地址；本地离线版无需后端、支持飞行模式直接打开。
 
 ### 2. 启动后端 `agent-server`
 
@@ -196,7 +232,7 @@ uv run uvicorn app.main:app --reload --port 8000
 cd deploy
 docker compose up -d postgres redis
 ```
-编辑 `agent-server/.env` 配置 `DATABASE_URL`、`REDIS_ENABLED=true`、`LLM_API_KEY`（兼容 DashScope / OpenAI / DeepSeek），然后启动：
+编辑 `agent-server/.env` 配置 `DATABASE_URL`、`REDIS_ENABLED=true`、`LLM_API_KEY`（兼容 DashScope / OpenAI / DeepSeek），或设置 `LLM_PROVIDER=local_tarkh` 免 Key 直连手机 Tarkh USB-C 服务（`http://127.0.0.1:18099/v1`，默认模型 `Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV`），然后启动：
 ```powershell
 cd agent-server
 uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
@@ -220,7 +256,24 @@ PATCH /api/v1/mcp/servers/{server_name}/tools/{tool_name}/policy
 DELETE /api/v1/mcp/servers/{server_name}
 ```
 
-### 4. 从源码运行 Flutter 客户端
+### 4. 本地 Tarkh / USB-C 推理控制面接口
+`agent-server` 内置本地离线推理管理接口（默认严格仅放行本机回环地址防隐私外泄）：
+```bash
+# 查看 Qwen4-35B-A3B Tarkh 移动端量化档位矩阵（默认 256E-Q2-PV）
+GET  /api/v1/local-llm/profiles
+
+# 按手机 RAM / 存储 / ABI / i8mm 评估 256E-Q2-PV 适配度与推荐档位
+POST /api/v1/local-llm/recommend
+
+# 查看当前推理路由状态 / 探测 127.0.0.1:18099 / 运行时热切换 cloud <-> local_tarkh
+GET  /api/v1/local-llm/status?check_live=true
+POST /api/v1/local-llm/probe
+PUT  /api/v1/local-llm/runtime
+```
+
+### 5. 运行与构建 Flutter 客户端
+
+#### Mireo 端云版（`agent-app`）
 详见 [agent-app/README.md](agent-app/README.md)：
 ```powershell
 cd agent-app
@@ -228,16 +281,32 @@ flutter pub get
 flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000
 ```
 
-### 5. 手机纯离线本地版（`mireo-offline-app`）与后端本地 Tarkh/USB-C 推理接口
-- **独立离线 App（`mireo-offline-app/`）**：包名 `com.mireo.offline`，可与在线版 `agent-app` 同机共存，零云端登录即可运行，**默认接入零剪枝满血权重 `Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf`（256/256 专家，活跃内存 10.90 GiB + 闪存 Q4_0 PLE 10.73 GiB）**，内置 `AirGapGuard` 回环隔离、Android 原生 `256E-Q2-PV` 体检与 GGUF/DFlash2/mmproj 自动绑定桥接、`TarkhLoopbackEngine`（默认 `127.0.0.1:18099/v1`）、本机 BM25 记忆 Wiki、离线 12306 短信解析与租房合同初审。详见 [mireo-offline-app/README.md](mireo-offline-app/README.md)。
-- **后端免 Key 接入手机 Tarkh USB-C / 本地推理**：在 `agent-server/.env` 中设置 `LLM_PROVIDER=local_tarkh` 与 `LOCAL_LLM_BASE_URL=http://127.0.0.1:18099/v1`（默认模型 `Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV`），或通过接口热切换与探测：
-  - `GET /api/v1/local-llm/profiles`：查询 Qwen4-35B-A3B Tarkh 移动端量化档位矩阵
-  - `POST /api/v1/local-llm/recommend`：按手机内存/存储/ABI/`i8mm` 推荐最稳档位
-  - `GET /api/v1/local-llm/status` / `POST /api/v1/local-llm/probe` / `PUT /api/v1/local-llm/runtime`：查看状态、探测回环服务并热切换推理后端（默认强制回环防数据外泄）
+#### Mireo 本地离线版（`mireo-offline-app`，默认接入 `256E-Q2-PV`）
+详见 [mireo-offline-app/README.md](mireo-offline-app/README.md)：
+```powershell
+cd mireo-offline-app
+flutter pub get
+flutter build apk --debug
+```
+配合手机端 **Tarkh (`v1.1.0`)** 或 Termux 启动 `Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf`（放入手机 `内部存储/Tarkh/models/`）：
+```bash
+./quanta_core --host 127.0.0.1 --port 18099 \
+  --model Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf \
+  --dflash2 qwen4-dflash2-q4.pack --draft-tap block-input \
+  --spec-k 4 --draft-conf 0.45 --df2-vocab 32768 --lookup-max-t 24 \
+  --hot-head-tau 2.5 --kv-k8v4 --no-prefault --no-pack-dense --threads 6
+```
+打开 **Mireo 本地离线版 → 端侧模型 → 一键绑定 256E-Q2-PV** 即可开始全离线流式推理；未启动模型时也可直接使用本机记忆、12306 短信解析与租房合同初审。
 
 ### 6. 运行自动化测试与代码检查
 ```powershell
+# 后端检查与测试
 cd agent-server
 uv run ruff check app tests
 uv run pytest -v
+
+# 本地离线版客户端检查与测试
+cd ..\mireo-offline-app
+flutter analyze --no-fatal-infos
+flutter test -r expanded
 ```
