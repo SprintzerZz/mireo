@@ -1,0 +1,425 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:mireo_offline_app/app.dart';
+import 'package:mireo_offline_app/core/llm/air_gap_guard.dart';
+import 'package:mireo_offline_app/core/llm/android_local_llm_bridge.dart';
+import 'package:mireo_offline_app/core/llm/local_llm_engine.dart';
+import 'package:mireo_offline_app/core/llm/tarkh_loopback_engine.dart';
+import 'package:mireo_offline_app/core/memory/local_wiki_store.dart';
+import 'package:mireo_offline_app/core/models/offline_models.dart';
+import 'package:mireo_offline_app/core/state/offline_app_store.dart';
+import 'package:mireo_offline_app/core/tools/offline_contract_analyzer.dart';
+import 'package:mireo_offline_app/core/tools/offline_sms_parser.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeAndroidLocalLlmBridge extends AndroidLocalLlmBridge {
+  @override
+  bool get isAndroid => false;
+
+  @override
+  Future<DeviceHardwareProfile> getHardwareProfile() async {
+    return const DeviceHardwareProfile(
+      platform: 'android',
+      manufacturer: 'OnePlus',
+      deviceModel: 'Flagship16',
+      sdkInt: 35,
+      abi: 'arm64-v8a',
+      cpuCores: 8,
+      hasI8mm: true,
+      hasDotProd: true,
+      hasFp16: true,
+      totalRamGb: 16.0,
+      availableRamGb: 12.1,
+      lowMemory: false,
+      availableStorageGb: 84.5,
+      totalStorageGb: 512.0,
+      runtimeBinaryInstalled: false,
+    );
+  }
+
+  @override
+  Future<List<LocalModelFile>> scanLocalModels({
+    List<String> extraDirs = const [],
+  }) async {
+    return const [
+      LocalModelFile(
+        name: 'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf',
+        path:
+            '/storage/emulated/0/Tarkh/models/Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf',
+        sizeBytes: 23225036800,
+        role: 'base_model',
+        isTarget256E: true,
+        ggufMagicValid: true,
+      ),
+      LocalModelFile(
+        name: 'qwen4-dflash2-q4.pack',
+        path: '/storage/emulated/0/Tarkh/models/qwen4-dflash2-q4.pack',
+        sizeBytes: 222298112,
+        role: 'dflash2_pack',
+        ggufMagicValid: true,
+      ),
+      LocalModelFile(
+        name: 'mmproj-Qwen4-35B-A3B-Q8_0.gguf',
+        path: '/storage/emulated/0/Tarkh/models/mmproj-Qwen4-35B-A3B-Q8_0.gguf',
+        sizeBytes: 614200000,
+        role: 'vision_mmproj',
+        ggufMagicValid: true,
+      ),
+    ];
+  }
+
+  @override
+  Future<Map<String, dynamic>> getRuntimeStatus() async {
+    return const {
+      'running': false,
+      'binary_installed': false,
+      'endpoint': 'http://127.0.0.1:18099/v1',
+    };
+  }
+}
+
+class _FakeStreamingLocalEngine implements LocalLlmEngine {
+  _FakeStreamingLocalEngine({this.shouldThrow = false});
+
+  final bool shouldThrow;
+  final List<LocalLlmRequest> capturedRequests = [];
+  bool aborted = false;
+
+  @override
+  String get engineId => 'fake_local';
+
+  @override
+  String get displayName => '模拟 Tarkh 本地引擎';
+
+  @override
+  Future<LocalLlmHealth> probeHealth() async {
+    return const LocalLlmHealth(
+      reachable: true,
+      endpoint: 'http://127.0.0.1:18099/v1',
+      airGapLoopback: true,
+      latencyMs: 6,
+      models: [
+        'Qwen4-35B-A3B-Tarkh-Mobile-128E-Q2-PV',
+        'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV',
+      ],
+    );
+  }
+
+  @override
+  Stream<LocalLlmChunk> streamChat(LocalLlmRequest request) async* {
+    capturedRequests.add(request);
+    if (shouldThrow) {
+      throw StateError('connection refused on 127.0.0.1:18099');
+    }
+    yield const LocalLlmChunk(deltaText: '本机 256E-Q2-PV 离线回复：');
+    yield const LocalLlmChunk(deltaText: '已收到请求，数据未出机。');
+    yield const LocalLlmChunk(
+      isDone: true,
+      finishReason: 'stop',
+      metrics: InferenceMetrics(
+        engineLabel: '模拟 Tarkh 本地引擎',
+        modelName: 'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV',
+        ttftMs: 42,
+        totalMs: 280,
+        generatedTokens: 12,
+        tokensPerSecond: 24.5,
+      ),
+    );
+  }
+
+  @override
+  void abortActiveRequest() {
+    aborted = true;
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
+  });
+
+  group('AirGapGuard & PII masking', () {
+    test('allows only loopback endpoints when strict mode enabled', () {
+      expect(AirGapGuard.isLoopbackUrl('http://127.0.0.1:18099/v1'), isTrue);
+      expect(AirGapGuard.isLoopbackUrl('http://localhost:18099/v1'), isTrue);
+      expect(AirGapGuard.isLoopbackUrl('http://[::1]:18099/v1'), isTrue);
+
+      expect(AirGapGuard.isLoopbackUrl('https://api.openai.com/v1'), isFalse);
+      expect(AirGapGuard.isLoopbackUrl('http://192.168.1.20:18099/v1'), isFalse);
+      expect(AirGapGuard.isLoopbackUrl('http://u:p@127.0.0.1:18099/v1'), isFalse);
+
+      expect(
+        () => AirGapGuard.validateEndpoint(
+          'https://dashscope.aliyuncs.com/compatible-mode/v1',
+          strictLoopbackOnly: true,
+        ),
+        throwsA(isA<AirGapViolationException>()),
+      );
+    });
+
+    test('masks phone, Chinese ID card and bank card numbers locally', () {
+      const raw = '手机 13812345678，身份证 11010119950101123X，银行卡 6222021234567890123';
+      final masked = AirGapGuard.maskPii(raw);
+      expect(masked, contains('138****5678'));
+      expect(masked, contains('1101**********123X'));
+      expect(masked, contains('6222********0123'));
+      expect(masked, isNot(contains('13812345678')));
+    });
+  });
+
+  group('256E-Q2-PV Readiness & TarkhLoopbackEngine', () {
+    test('defaults to 256E-Q2-PV and evaluates 16GB vs 12GB phone readiness', () {
+      const cfg = LocalEngineConfig();
+      expect(cfg.modelId, 'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV');
+      expect(cfg.isUsing256E, isTrue);
+
+      const phone16 = DeviceHardwareProfile(
+        platform: 'android',
+        manufacturer: 'OnePlus',
+        deviceModel: 'Flagship16',
+        sdkInt: 35,
+        abi: 'arm64-v8a',
+        cpuCores: 8,
+        hasI8mm: true,
+        hasDotProd: true,
+        hasFp16: true,
+        totalRamGb: 16.0,
+        availableRamGb: 11.4,
+        lowMemory: false,
+        availableStorageGb: 80.0,
+        totalStorageGb: 512.0,
+        runtimeBinaryInstalled: false,
+      );
+      final ready16 = TarkhMobileCatalog.assess256EReadiness(phone16, const []);
+      expect(ready16.hardwareReady, isTrue);
+      expect(ready16.ramReady, isTrue);
+      expect(
+        ready16.tarkhCliCommand,
+        contains('Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf'),
+      );
+
+      const phone12 = DeviceHardwareProfile(
+        platform: 'android',
+        manufacturer: 'Samsung',
+        deviceModel: 'SM-S928B',
+        sdkInt: 34,
+        abi: 'arm64-v8a',
+        cpuCores: 8,
+        hasI8mm: true,
+        hasDotProd: true,
+        hasFp16: true,
+        totalRamGb: 12.0,
+        availableRamGb: 7.2,
+        lowMemory: false,
+        availableStorageGb: 48.0,
+        totalStorageGb: 256.0,
+        runtimeBinaryInstalled: false,
+      );
+      final ready12 = TarkhMobileCatalog.assess256EReadiness(phone12, const []);
+      expect(ready12.ramReady, isFalse);
+      expect(ready12.warnings, isNotEmpty);
+      final rec12 = TarkhMobileCatalog.recommend(phone12);
+      expect(rec12.canRun256E, isFalse);
+      expect(rec12.recommended?.id, 'qwen4_256e');
+    });
+
+    test('probes /v1/models and streams OpenAI SSE chunks for 256E-Q2-PV', () async {
+      final mockClient = MockClient.streaming((request, bodyStream) async {
+        if (request.url.path.endsWith('/v1/models')) {
+          final bytes = utf8.encode(
+            jsonEncode({
+              'object': 'list',
+              'data': [
+                {'id': 'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV'},
+              ],
+            }),
+          );
+          return http.StreamedResponse(
+            Stream.value(bytes),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+
+        if (request.url.path.endsWith('/v1/chat/completions')) {
+          final sse = [
+            'data: {"choices":[{"delta":{"content":"你好，"}}]}\n\n',
+            'data: {"choices":[{"delta":{"content":"256E-Q2-PV 本地运行中。"}}]}\n\n',
+            'data: [DONE]\n\n',
+          ].join();
+          return http.StreamedResponse(
+            Stream.value(utf8.encode(sse)),
+            200,
+            headers: {'content-type': 'text/event-stream'},
+          );
+        }
+        return http.StreamedResponse(const Stream.empty(), 404);
+      });
+
+      final engine = TarkhLoopbackEngine(
+        config: const LocalEngineConfig(
+          loopbackBaseUrl: 'http://127.0.0.1:18099/v1',
+          strictLoopbackOnly: true,
+        ),
+        clientFactory: () => mockClient,
+      );
+
+      final health = await engine.probeHealth();
+      expect(health.reachable, isTrue);
+      expect(health.airGapLoopback, isTrue);
+      expect(
+        health.models,
+        contains('Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV'),
+      );
+
+      final chunks = await engine
+          .streamChat(
+            const LocalLlmRequest(
+              model: 'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV',
+              messages: [LocalChatTurn(role: 'user', content: '测试')],
+            ),
+          )
+          .toList();
+      final fullText = chunks.map((c) => c.deltaText).join();
+      expect(fullText, '你好，256E-Q2-PV 本地运行中。');
+      expect(chunks.last.isDone, isTrue);
+      expect(chunks.last.metrics?.generatedTokens, 2);
+    });
+  });
+
+  group('Offline Tools & Local Wiki BM25', () {
+    test('parses 12306 SMS deterministically offline', () {
+      const sms =
+          '【铁路12306】订单EA998877，您已购12月18日G31次05车02A号，北京南08:00开，杭州东12:28到，检票口10A。';
+      expect(OfflineSmsParser.looksLike12306Sms(sms), isTrue);
+      final trip = OfflineSmsParser.parse(sms, now: DateTime(2026, 12, 7));
+      expect(trip, isNotNull);
+      expect(trip!.trainNo, 'G31');
+      expect(trip.departStation, '北京南');
+      expect(trip.arriveStation, '杭州东');
+      expect(trip.seatInfo, contains('05车02A号'));
+      expect(trip.ticketGate, '10A');
+    });
+
+    test('detects unfair rental contract clauses offline', () {
+      const text = '押二付三，提前退租没收全部押金，一切维修由租客承担，房东可随时涨租，且二房东转租。';
+      expect(OfflineContractAnalyzer.looksLikeContractAudit(text), isTrue);
+      final report = OfflineContractAnalyzer.analyze(text);
+      expect(report.severity, 'HIGH');
+      expect(report.findings.length, greaterThanOrEqualTo(4));
+    });
+
+    test('retrieves matching local Wiki pages via BM25', () async {
+      final prefs = await SharedPreferences.getInstance();
+      final wiki = LocalWikiStore();
+      await wiki.load(prefs);
+      await wiki.upsert(
+        prefs,
+        OfflineWikiPage(
+          id: 'wiki_rent_1',
+          category: 'rental_case',
+          title: '西湖区翠苑租房合同备忘',
+          contentMd: '月租 4200 元，押一付三，要求房东维修空调。',
+          tags: const ['租房', '西湖区'],
+          updatedAt: DateTime(2026, 12, 7),
+        ),
+      );
+      final hits = wiki.search('西湖区租房空调');
+      expect(hits, isNotEmpty);
+      expect(hits.first.id, 'wiki_rent_1');
+    });
+  });
+
+  group('OfflineAppStore & Widget Smoke Tests', () {
+    test('auto-binds scanned 256E-Q2-PV bundle, prioritizes 256E model, and handles fallback + purge', () async {
+      final fake = _FakeStreamingLocalEngine();
+      final store = OfflineAppStore(
+        engineOverride: fake,
+        bridgeOverride: _FakeAndroidLocalLlmBridge(),
+      );
+      await store.init();
+
+      // Auto-selected 256E-Q2-PV over 128E from /v1/models and auto-bound companion files
+      expect(store.engineConfig.modelId, 'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV');
+      expect(store.engineConfig.dflash2PackPath, endsWith('qwen4-dflash2-q4.pack'));
+      expect(store.engineConfig.mmprojPath, endsWith('mmproj-Qwen4-35B-A3B-Q8_0.gguf'));
+      expect(store.model256EReadiness.modelFileDetected, isTrue);
+
+      await store.sendMessage(
+        agentKey: 'offline_supervisor',
+        text: '记住：我每天早上 7 点喝黑咖啡',
+      );
+      final msgs = store.messagesFor('offline_supervisor');
+      expect(msgs.length, 2);
+      expect(msgs.last.content, contains('256E-Q2-PV'));
+      expect(msgs.last.cards.any((c) => c.cardType == 'memory_card'), isTrue);
+      expect(store.wikiPages.any((p) => p.contentMd.contains('黑咖啡')), isTrue);
+      expect(fake.capturedRequests.single.model, 'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV');
+
+      // Verify automatic fallback when local Tarkh server is unreachable
+      final failingStore = OfflineAppStore(
+        engineOverride: _FakeStreamingLocalEngine(shouldThrow: true),
+      );
+      await failingStore.init();
+      await failingStore.sendMessage(
+        agentKey: 'offline_legal',
+        text: '请审查租房合同：提前退租没收全部押金，维修全部由租客负责。',
+      );
+      final legalMsgs = failingStore.messagesFor('offline_legal');
+      expect(legalMsgs.last.metrics?.usedRuleFallback, isTrue);
+      expect(legalMsgs.last.cards.first.cardType, 'legal_risk_card');
+      expect(legalMsgs.last.cards.first.severity, 'HIGH');
+
+      // Purge wipes all local chats & custom records
+      await failingStore.purgeAllLocalData();
+      expect(failingStore.messagesFor('offline_legal'), isEmpty);
+      expect(failingStore.trips, isEmpty);
+    });
+
+    testWidgets('renders 256E-Q2-PV integration UI across all 3 offline tabs', (tester) async {
+      final store = OfflineAppStore(
+        engineOverride: _FakeStreamingLocalEngine(),
+        bridgeOverride: _FakeAndroidLocalLlmBridge(),
+      );
+      await tester.runAsync(() => store.init());
+
+      await tester.pumpWidget(MireoOfflineApp(storeOverride: store));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Mireo 本地离线版'), findsOneWidget);
+      expect(find.text('零云端 · 默认接入 Qwen4-35B 256E-Q2-PV'), findsOneWidget);
+      expect(find.text('进入离线总管对话'), findsOneWidget);
+
+      // Switch to Offline Memory tab
+      await tester.tap(find.text('离线记忆'));
+      await tester.pumpAndSettle();
+      expect(find.text('本机离线记忆与行程'), findsOneWidget);
+
+      // Switch to Local Engine & Privacy Vault tab
+      await tester.tap(find.text('端侧模型'));
+      await tester.pumpAndSettle();
+      expect(find.text('端侧模型与隐私保险箱'), findsOneWidget);
+      expect(find.text('256E-Q2-PV 默认接入与设备算力体检'), findsOneWidget);
+      expect(find.text('OnePlus Flagship16'), findsOneWidget);
+      expect(find.text('一键绑定 256E-Q2-PV'), findsOneWidget);
+
+      await tester.drag(find.byType(ListView).last, const Offset(0, -600));
+      await tester.pumpAndSettle();
+      expect(find.text('已扫描 3 个'), findsOneWidget);
+
+      // Back to Hub and open chat room
+      await tester.tap(find.text('本地总管'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('进入离线总管对话'));
+      await tester.pumpAndSettle();
+      expect(find.text('纯本地离线会话'), findsOneWidget);
+    });
+  });
+}

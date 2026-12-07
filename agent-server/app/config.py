@@ -46,12 +46,20 @@ class Settings(BaseSettings):
     token_encryption_key: str = ""
     allow_dev_login: bool = True
 
-    # LLM Multi-tier Routing (OpenAI-compatible / DashScope)
+    # LLM Multi-tier Routing (Cloud OpenAI-compatible / DashScope OR Local Tarkh / llama.cpp)
+    llm_provider: Literal["cloud", "local_tarkh", "local_llama"] = "cloud"
     llm_api_key: str = ""
     llm_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     llm_primary_model: str = "qwen-plus"
     llm_fast_model: str = "qwen-turbo"
     llm_timeout_seconds: float = 30.0
+
+    # On-Device / Local Offline LLM (Tarkh quanta_core USB-C / loopback OpenAI-compatible server, default 256E-Q2-PV)
+    local_llm_base_url: str = "http://127.0.0.1:18099/v1"
+    local_llm_model: str = "Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV"
+    local_llm_api_key: str = "tarkh-local"
+    local_llm_timeout_seconds: float = 90.0
+    local_llm_allow_non_loopback: bool = False
 
     # Memory, Embeddings & Nightly Consolidation
     embedding_enabled: bool = False
@@ -102,8 +110,28 @@ class Settings(BaseSettings):
     nightly_lock_ttl_seconds: int = 1800
 
     @property
+    def is_local_llm(self) -> bool:
+        return self.llm_provider in ("local_tarkh", "local_llama")
+
+    @property
     def llm_enabled(self) -> bool:
+        if self.is_local_llm:
+            return bool(self.local_llm_base_url.strip())
         return bool(self.llm_api_key.strip())
+
+    @property
+    def effective_llm_base_url(self) -> str:
+        return self.local_llm_base_url if self.is_local_llm else self.llm_base_url
+
+    @property
+    def effective_llm_api_key(self) -> str:
+        if self.is_local_llm:
+            return self.local_llm_api_key.strip() or "tarkh-local"
+        return self.llm_api_key
+
+    @property
+    def effective_llm_timeout_seconds(self) -> float:
+        return self.local_llm_timeout_seconds if self.is_local_llm else self.llm_timeout_seconds
 
     @property
     def cors_origin_list(self) -> list[str]:
