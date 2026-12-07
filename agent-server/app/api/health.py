@@ -25,6 +25,7 @@ async def health(request: Request):
             "checkpointer_backend": getattr(request.app.state, "checkpointer_backend", "memory"),
             "redis_cluster_active": bool(cluster.is_distributed) if cluster is not None else False,
             "ws_pubsub_channel": cluster.channel if cluster is not None else "",
+            "mcp_pubsub_channel": getattr(cluster, "mcp_channel", "") if cluster is not None else "",
             "rate_limit": {
                 "enabled": bool(rate_limiter.enabled) if rate_limiter is not None else False,
                 "backend": rate_limiter.backend_name if rate_limiter is not None else "disabled",
@@ -45,6 +46,7 @@ async def health(request: Request):
                 "display_name": m.display_name,
                 "phase_status": m.phase_status,
                 "required_connectors": m.required_connectors,
+                "dynamic_mcp_tools": [t.name for t in m.tools if t.source == "mcp"],
             }
             for m in registry.list_all()
         ],

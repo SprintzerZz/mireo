@@ -50,10 +50,25 @@ class AgentPatchRequest(BaseModel):
 
 
 @router.get("/catalog")
-async def get_agent_catalog(current_user: User = Depends(get_current_user)):
-    """Return selectable capabilities and one-click Agent templates for Flutter UI."""
+async def get_agent_catalog(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+):
+    """Return selectable capabilities (including live dynamic MCP servers) and Agent templates."""
+    mcp = getattr(request.app.state, "mcp", None)
+    dynamic_caps = []
+    if mcp is not None and hasattr(mcp, "list_connected_dynamic_servers"):
+        for srv in mcp.list_connected_dynamic_servers():
+            dynamic_caps.append(
+                {
+                    "id": f"mcp:{srv['name']}",
+                    "label": f"MCP · {srv['display_name']}",
+                    "description": f"动态热加载 MCP 服务（{srv['tool_count']} 个工具：{', '.join(srv['tools'][:4])}）",
+                    "category": "mcp",
+                }
+            )
     return {
-        "capabilities": CAPABILITY_CATALOG,
+        "capabilities": CAPABILITY_CATALOG + dynamic_caps,
         "templates": AGENT_TEMPLATES,
     }
 

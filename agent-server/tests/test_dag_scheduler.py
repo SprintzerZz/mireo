@@ -163,7 +163,7 @@ async def test_dag_two_phase_eliminates_first_turn_race_e2e(tmp_path):
             uid = int(login.json()["user_id"])
             headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
-            # Seed an active box-im OAuth connection for this user
+            # Seed an active anyujia OAuth connection for this user
             factory = get_session_factory()
             async with factory() as db:
                 db.add(
@@ -230,7 +230,7 @@ async def test_dag_gate_gracefully_degrades_when_upstream_blocked_by_oauth(tmp_p
             uid = int(login.json()["user_id"])
             headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
-            # User has NOT authorized box-im and did NOT mention any city
+            # User has NOT authorized anyujia and did NOT mention any city
             resp = await client.post(
                 "/api/v1/chat/send",
                 headers=headers,

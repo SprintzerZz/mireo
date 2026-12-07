@@ -7,7 +7,7 @@
 ### 1. 确保已启动后端 `agent-server`
 
 ```powershell
-cd "d:\Project\person agent\agent-server"
+cd agent-server
 uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
@@ -16,7 +16,7 @@ uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
 > 本目录已包含完整 `lib/`、`test/` 与 `pubspec.yaml`。首次在安装有 Flutter SDK 的机器上运行前，先生成平台外壳目录（不会覆盖 `lib/` 和 `pubspec.yaml`）：
 
 ```powershell
-cd "d:\Project\person agent\agent-app"
+cd agent-app
 flutter create . --platforms=android,ios
 flutter pub get
 ```

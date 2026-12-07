@@ -19,10 +19,11 @@ from app.api import (
     trips,
     wiki,
 )
+from app.api import mcp as mcp_api
 from app.config import Settings, get_settings
 from app.connectors.boxim_client import BoxIMClient
-from app.connectors.mcp_manager import MCPClientManager
-from app.db.session import configure_database, dispose_db, init_db
+from app.connectors.mcp_manager import MCPClientManager, SessionConnector
+from app.db.session import configure_database, dispose_db, get_session_factory, init_db
 from app.graph.checkpointer import build_checkpointer
 from app.graph.registry import build_default_registry
 from app.graph.supervisor import compile_supervisor_graph
@@ -40,6 +41,7 @@ def create_app(
     settings_override: Settings | None = None,
     *,
     redis_client_override=None,
+    mcp_session_connector: SessionConnector | None = None,
 ) -> FastAPI:
     settings = settings_override or get_settings()
 
@@ -51,14 +53,23 @@ def create_app(
         cluster = RedisClusterCoordinator(settings)
         await cluster.startup(redis_client_override=redis_client_override)
 
-        mcp = MCPClientManager(settings)
-        await mcp.startup()
+        registry = build_default_registry()
+        session_factory = get_session_factory()
+        mcp = MCPClientManager(
+            settings,
+            cluster=cluster,
+            registry=registry,
+            session_factory=session_factory,
+            session_connector=mcp_session_connector,
+        )
+        await mcp.startup(session_factory=session_factory)
 
         boxim = BoxIMClient(settings)
         embedder = EmbeddingService(settings)
         hub = DeviceHandHub(cluster=cluster)
         if cluster.is_distributed:
             await cluster.start_subscriber(hub.handle_cluster_message)
+            await cluster.subscribe_channel(cluster.mcp_channel, mcp.handle_cluster_event)
 
         checkpointer, checkpointer_backend = build_checkpointer(
             settings, redis_client=cluster.client
@@ -85,7 +96,7 @@ def create_app(
         app.state.mcp = mcp
         app.state.boxim = boxim
         app.state.embedder = embedder
-        app.state.registry = build_default_registry()
+        app.state.registry = registry
         app.state.checkpointer = checkpointer
         app.state.checkpointer_backend = checkpointer_backend
         app.state.rate_limiter = rate_limiter
@@ -105,7 +116,7 @@ def create_app(
 
     app = FastAPI(
         title="Personal Agent Server",
-        version="0.3.1",
+        version="0.4.0",
         description="Multi-agent Personal Agent backend (FastAPI + LangGraph + MCP + Android Hand)",
         lifespan=lifespan,
     )
@@ -128,6 +139,7 @@ def create_app(
     app.include_router(device_hand.router)
     app.include_router(connectors.router)
     app.include_router(agents.router)
+    app.include_router(mcp_api.router)
 
     @app.websocket("/ws/notifications")
     async def ws_notifications(

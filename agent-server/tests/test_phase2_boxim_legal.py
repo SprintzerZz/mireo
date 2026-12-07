@@ -20,7 +20,7 @@ from app.main import create_app
 
 
 class FakeBoxIMClient(BoxIMClient):
-    """Deterministic stub mimicking box-im Open Platform OAuth2 + 4D evidence bundle."""
+    """Deterministic stub mimicking anyujia Open Platform OAuth2 + 4D evidence bundle."""
 
     def __init__(self, settings: Settings) -> None:
         super().__init__(settings)

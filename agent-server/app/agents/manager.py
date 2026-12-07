@@ -44,7 +44,7 @@ CAPABILITY_CATALOG: list[dict[str, str]] = [
     {
         "id": "boxim_legal",
         "label": "租房 App 四维证据取证",
-        "description": "经 OAuth 授权拉取 box-im 房东信用、房源、合同与私聊进行交叉审合同",
+        "description": "经 OAuth 授权拉取 anyujia 房东信用、房源、合同与私聊进行交叉审合同",
         "category": "legal",
     },
     {
@@ -231,7 +231,8 @@ def normalize_capabilities(raw: list[str] | None, engine_type: str) -> list[str]
     seen: list[str] = []
     for cap in raw:
         c = str(cap).strip()
-        if c in VALID_CAPABILITIES and c not in seen:
+        is_dynamic_mcp = c.startswith("mcp:") and len(c) > 4 and len(c) <= 68
+        if (c in VALID_CAPABILITIES or is_dynamic_mcp) and c not in seen:
             seen.append(c)
     return seen or ["memory_wiki"]
 

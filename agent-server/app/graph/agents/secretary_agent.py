@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 
+from app.connectors.mcp_tools import run_dynamic_mcp_tools_for_subagent
 from app.connectors.sms_parser import looks_like_12306_sms, parse_12306_sms
 from app.db.models import TripItinerary
 from app.graph.llm import get_chat_model
@@ -208,6 +209,17 @@ async def run_secretary_subagent(
         coros.append(("weather", deps.mcp.query_weather(city=weather_city, date_str=date_str)))
 
     if not coros:
+        # Check dynamically hot-plugged MCP tools bound to secretary_agent before general reply
+        dynamic_mcp_out = await run_dynamic_mcp_tools_for_subagent(
+            agent_id="secretary_agent",
+            message=message,
+            deps=deps,
+            system_prompt="你是用户的私人秘书助手，可调用动态挂载的 MCP 工具完成查询或操作。",
+            model=get_chat_model(deps.settings, tier="P0_PRIMARY"),
+        )
+        if dynamic_mcp_out is not None:
+            return dynamic_mcp_out
+
         # General secretary reply (reminders / schedule guidance / preference confirmation)
         reply = await _polish_general_secretary_reply(
             message,

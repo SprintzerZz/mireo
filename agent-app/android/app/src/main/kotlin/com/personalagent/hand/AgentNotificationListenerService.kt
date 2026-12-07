@@ -5,7 +5,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 
 /**
- * Android NotificationListenerService for silent 12306 / SMS / box-im notification capture.
+ * Android NotificationListenerService for silent 12306 / SMS / anyujia notification capture.
  * Forwarded in real time to Flutter via HandBridgePlugin EventChannel -> POST /api/v1/ingest/notification.
  */
 class AgentNotificationListenerService : NotificationListenerService() {

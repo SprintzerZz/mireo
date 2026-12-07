@@ -115,7 +115,7 @@ async def start_boxim_oauth(
     request: Request,
     current_user: User = Depends(get_current_user),
 ):
-    """Generate PKCE challenge & consent URL to link box-im rental app."""
+    """Generate PKCE challenge & consent URL to link anyujia rental app."""
     boxim = request.app.state.boxim
     settings = request.app.state.settings
     state, _, challenge = boxim.create_pkce_state(current_user.id)
@@ -236,7 +236,7 @@ async def receive_boxim_webhook(
     x_boxim_signature: str = Header(..., alias="X-BoxIM-Signature"),
     db: AsyncSession = Depends(get_db),
 ):
-    """Receive HMAC-SHA256 signed business events from box-im and trigger proactive agent actions."""
+    """Receive HMAC-SHA256 signed business events from anyujia and trigger proactive agent actions."""
     settings = request.app.state.settings
     raw_body = await request.body()
 
@@ -291,7 +291,7 @@ async def receive_boxim_webhook(
         risk_summary = f"房东发起了「{house_title}」待签电子合同，建议签约前先完成四维法律审查。"
         risk_count = 0
 
-        # Proactively run silent 4D pre-audit if box-im API is reachable
+        # Proactively run silent 4D pre-audit if anyujia API is reachable
         if contract_id > 0:
             try:
                 from app.connectors.boxim_client import get_valid_boxim_token

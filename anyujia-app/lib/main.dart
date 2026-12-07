@@ -613,7 +613,7 @@ class _LoginScreenState extends State<_LoginScreen> {
                 TextField(
                   controller: _urlCtrl,
                   decoration: const InputDecoration(
-                    labelText: 'anyujia 服务端地址 (box-im im-platform)',
+                    labelText: 'anyujia 服务端地址',
                     hintText: 'http://10.0.2.2:8888',
                     border: OutlineInputBorder(),
                   ),

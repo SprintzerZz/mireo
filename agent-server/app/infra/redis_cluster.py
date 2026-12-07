@@ -40,10 +40,12 @@ class RedisClusterCoordinator:
         self._settings = settings
         self.node_id: str = settings.node_id.strip() or f"node_{uuid.uuid4().hex[:8]}"
         self.channel: str = settings.redis_ws_channel
+        self.mcp_channel: str = settings.redis_mcp_channel
         self._redis: Any | None = None
         self._owns_client: bool = False
         self._pubsub: Any | None = None
         self._sub_task: asyncio.Task[None] | None = None
+        self._extra_subs: dict[str, tuple[Any, asyncio.Task[None]]] = {}
         self._local_locks: dict[str, asyncio.Lock] = {}
 
     @property
@@ -130,16 +132,59 @@ class RedisClusterCoordinator:
         self._sub_task = asyncio.create_task(_listen(), name=f"redis_ws_sub_{self.node_id}")
 
     async def publish_bus_message(self, payload: dict[str, Any]) -> bool:
+        return await self.publish_channel_message(self.channel, payload)
+
+    async def publish_channel_message(self, channel: str, payload: dict[str, Any]) -> bool:
         if self._redis is None:
             return False
         envelope = {**payload, "origin_node": self.node_id}
         data = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
         try:
-            await self._redis.publish(self.channel, data)
+            await self._redis.publish(channel, data)
             return True
         except Exception as exc:
-            logger.warning("Failed to publish cluster bus event: %s", exc)
+            logger.warning("Failed to publish cluster event on %s: %s", channel, exc)
             return False
+
+    async def subscribe_channel(
+        self, channel: str, handler: Callable[[dict[str, Any]], Awaitable[None]]
+    ) -> None:
+        if self._redis is None or channel in self._extra_subs:
+            return
+        pubsub = self._redis.pubsub()
+        await pubsub.subscribe(channel)
+
+        async def _listen_channel() -> None:
+            try:
+                async for message in pubsub.listen():
+                    if not isinstance(message, dict) or message.get("type") != "message":
+                        continue
+                    raw = message.get("data")
+                    if isinstance(raw, (bytes, bytearray)):
+                        raw = raw.decode("utf-8", errors="ignore")
+                    if not isinstance(raw, str):
+                        continue
+                    try:
+                        payload = json.loads(raw)
+                    except Exception:
+                        continue
+                    if not isinstance(payload, dict):
+                        continue
+                    if payload.get("origin_node") == self.node_id:
+                        continue
+                    try:
+                        await handler(payload)
+                    except Exception:
+                        logger.exception("Error handling Redis Pub/Sub event on %s", channel)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Redis Pub/Sub subscriber on %s stopped unexpectedly", channel)
+
+        task = asyncio.create_task(
+            _listen_channel(), name=f"redis_sub_{channel}_{self.node_id}"
+        )
+        self._extra_subs[channel] = (pubsub, task)
 
     @asynccontextmanager
     async def distributed_lock(
@@ -176,6 +221,15 @@ class RedisClusterCoordinator:
             yield True
 
     async def shutdown(self) -> None:
+        for ch, (pubsub, task) in list(self._extra_subs.items()):
+            task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
+            with suppress(Exception):
+                await pubsub.unsubscribe(ch)
+            with suppress(Exception):
+                await pubsub.aclose()
+        self._extra_subs.clear()
         if self._sub_task is not None:
             self._sub_task.cancel()
             with suppress(asyncio.CancelledError, Exception):

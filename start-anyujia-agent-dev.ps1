@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    One-click full-stack launcher for anyujia (box-im) + Personal Agent Android Emulator linkage.
+    One-click full-stack launcher for anyujia + Personal Agent Android Emulator linkage.
 #>
 $ErrorActionPreference = "Stop"
 
@@ -23,19 +23,20 @@ $listen8888 = Get-NetTCPConnection -LocalPort 8888 -State Listen -ErrorAction Si
 if ($listen8888) {
     Write-Host "[1/4] anyujia backend (:8888) is already running, skipping." -ForegroundColor Yellow
 } else {
-    Write-Host "[1/4] Starting anyujia backend (box-im im-platform :8888, OPEN_PLATFORM_ENABLED=true) ..." -ForegroundColor Green
-    $boximCmd = @'
-$env:JAVA_HOME = 'D:\DownLoad\Java\JDK17_temurin\jdk-17.0.20+8'
-$env:Path = "$env:JAVA_HOME\bin;$env:Path"
-$env:OPEN_PLATFORM_ENABLED = 'true'
-$env:OPEN_PLATFORM_WEBHOOK_URL = 'http://127.0.0.1:8000/api/v1/webhooks/boxim'
-$env:OPEN_PLATFORM_WEBHOOK_SECRET = 'dev-boxim-webhook-secret'
-$env:SPRING_DATA_REDIS_PASSWORD = '123456'
-$env:SPRING_KAFKA_LISTENER_AUTO_STARTUP = 'false'
-$env:LOGGING_LEVEL_ORG_APACHE_KAFKA = 'ERROR'
-mvn -f 'D:\Project\box-im\pom.xml' -pl im-platform spring-boot:run
-'@
-    Start-EncodedPowerShell $boximCmd
+    Write-Host "[1/4] Starting anyujia backend (im-platform :8888, OPEN_PLATFORM_ENABLED=true) ..." -ForegroundColor Green
+    $anyujiaBackendDir = if ($env:ANYUJIA_BACKEND_DIR) { $env:ANYUJIA_BACKEND_DIR } else { Join-Path (Split-Path $PSScriptRoot -Parent) "anyujia" }
+    $anyujiaCmd = @"
+`$env:JAVA_HOME = 'D:\DownLoad\Java\JDK17_temurin\jdk-17.0.20+8'
+`$env:Path = "`$env:JAVA_HOME\bin;`$env:Path"
+`$env:OPEN_PLATFORM_ENABLED = 'true'
+`$env:OPEN_PLATFORM_WEBHOOK_URL = 'http://127.0.0.1:8000/api/v1/webhooks/boxim'
+`$env:OPEN_PLATFORM_WEBHOOK_SECRET = 'dev-boxim-webhook-secret'
+`$env:SPRING_DATA_REDIS_PASSWORD = '123456'
+`$env:SPRING_KAFKA_LISTENER_AUTO_STARTUP = 'false'
+`$env:LOGGING_LEVEL_ORG_APACHE_KAFKA = 'ERROR'
+mvn -f '$anyujiaBackendDir\pom.xml' -pl im-platform spring-boot:run
+"@
+    Start-EncodedPowerShell $anyujiaCmd
 }
 
 $listen8000 = Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue
@@ -43,14 +44,15 @@ if ($listen8000) {
     Write-Host "[2/4] Personal Agent backend (:8000) is already running, skipping." -ForegroundColor Yellow
 } else {
     Write-Host "[2/4] Starting Personal Agent backend (agent-server :8000) ..." -ForegroundColor Cyan
-    $agentCmd = @'
-Set-Location 'd:\Project\person agent\agent-server'
-$env:BOXIM_BASE_URL = 'http://127.0.0.1:8888'
-$env:BOXIM_OAUTH_AUTHORIZE_URL = 'anyujia://oauth/authorize'
-$env:BOXIM_OAUTH_WEB_CONSENT_URL = 'http://10.0.2.2:8888/open/oauth/consent'
-$env:BOXIM_WEBHOOK_SECRET = 'dev-boxim-webhook-secret'
+    $agentServerDir = Join-Path $PSScriptRoot "agent-server"
+    $agentCmd = @"
+Set-Location '$agentServerDir'
+`$env:BOXIM_BASE_URL = 'http://127.0.0.1:8888'
+`$env:BOXIM_OAUTH_AUTHORIZE_URL = 'anyujia://oauth/authorize'
+`$env:BOXIM_OAUTH_WEB_CONSENT_URL = 'http://10.0.2.2:8888/open/oauth/consent'
+`$env:BOXIM_WEBHOOK_SECRET = 'dev-boxim-webhook-secret'
 uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
-'@
+"@
     Start-EncodedPowerShell $agentCmd
 }
 
@@ -67,8 +69,8 @@ if ($devs -notmatch "emulator-\d+\s+device") {
 }
 
 Write-Host "[4/4] Installing anyujia + Personal Agent APKs onto emulator ..." -ForegroundColor Green
-& "D:\Dev\Android\Sdk\platform-tools\adb.exe" install -r "d:\Project\person agent\anyujia-app\build\app\outputs\flutter-apk\app-debug.apk"
-& "D:\Dev\Android\Sdk\platform-tools\adb.exe" install -r "d:\Project\person agent\agent-app\build\app\outputs\flutter-apk\app-debug.apk"
+& "D:\Dev\Android\Sdk\platform-tools\adb.exe" install -r (Join-Path $PSScriptRoot "anyujia-app\build\app\outputs\flutter-apk\app-debug.apk")
+& "D:\Dev\Android\Sdk\platform-tools\adb.exe" install -r (Join-Path $PSScriptRoot "agent-app\build\app\outputs\flutter-apk\app-debug.apk")
 & "D:\Dev\Android\Sdk\platform-tools\adb.exe" shell am start -n com.personalagent.personal_agent_app/.MainActivity
 
 Write-Host "All ready! Both 'anyujia' and 'Personal Agent' are installed and linked." -ForegroundColor Green

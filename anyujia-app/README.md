@@ -1,17 +1,17 @@
-# anyujia_app
+# anyujia App（安寓家移动端）
 
-A new Flutter project.
+基于 Flutter 构建的 **anyujia（安寓家）** 租房与即时通讯客户端，作为 Personal Agent 的首批授权生态联动 App，提供：
 
-## Getting Started
+- OAuth 2.0（Authorization Code + PKCE）授权同意页与 DeepLink 回调（`anyujia://oauth/authorize` ↔ `personalagent://oauth/boxim/callback`）；
+- 房源浏览、电子租赁合同查看、看房预约与房东/租客私聊；
+- 与 `Personal Agent` 法律顾问 Sub-Agent 无缝跳转联动。
 
-This project is a starting point for a Flutter application.
+## 本地运行与构建
 
-A few resources to get you started if this is your first Flutter project:
-
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+```powershell
+cd anyujia-app
+flutter pub get
+flutter run
+# 构建 Android Release APK
+flutter build apk --release
+```

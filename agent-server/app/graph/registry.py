@@ -1,16 +1,37 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from app.security.sentinel import RiskLevel
+
 PermissionLevel = Literal["L0_READ_PUBLIC", "L1_READ_PRIVATE", "L2_WRITE_LOCAL", "L3_WRITE_EXTERNAL"]
+
+RISK_TO_PERMISSION: dict[RiskLevel, PermissionLevel] = {
+    "L0": "L0_READ_PUBLIC",
+    "L1": "L1_READ_PRIVATE",
+    "L2": "L2_WRITE_LOCAL",
+    "L3": "L3_WRITE_EXTERNAL",
+}
+
+PERMISSION_TO_RISK: dict[PermissionLevel, RiskLevel] = {
+    "L0_READ_PUBLIC": "L0",
+    "L1_READ_PRIVATE": "L1",
+    "L2_WRITE_LOCAL": "L2",
+    "L3_WRITE_EXTERNAL": "L3",
+}
 
 
 class ToolPolicy(BaseModel):
     name: str
     description: str
     permission_level: PermissionLevel
+    source: Literal["builtin", "mcp"] = "builtin"
+    server_name: str | None = None
+    mcp_tool_name: str | None = None
+    input_schema: dict[str, Any] = Field(default_factory=dict)
+    is_manually_graded: bool = True
 
 
 class SubAgentManifest(BaseModel):
@@ -28,15 +49,68 @@ class SubAgentRegistry:
 
     def __init__(self) -> None:
         self._agents: dict[str, SubAgentManifest] = {}
+        # Dynamic MCP tools keyed by server_name -> (target_agents, list[ToolPolicy])
+        self._mcp_server_tools: dict[str, tuple[list[str], list[ToolPolicy]]] = {}
 
     def register(self, manifest: SubAgentManifest) -> None:
         self._agents[manifest.agent_id] = manifest
+        self._refresh_agent_dynamic_tools(manifest.agent_id)
 
     def get(self, agent_id: str) -> SubAgentManifest | None:
         return self._agents.get(agent_id)
 
     def list_all(self) -> list[SubAgentManifest]:
         return list(self._agents.values())
+
+    def sync_mcp_server_tools(
+        self,
+        server_name: str,
+        target_agents: list[str],
+        descriptors: list[Any],
+    ) -> None:
+        """Hot-sync discovered MCP tool policies & JSON Schemas onto target Sub-Agent manifests."""
+        targets = [str(a).strip() for a in (target_agents or []) if str(a).strip()] or ["*"]
+        policies: list[ToolPolicy] = []
+        for desc in descriptors:
+            if not getattr(desc, "enabled", True):
+                continue
+            eff_level: RiskLevel = getattr(desc, "effective_risk_level", "L3")
+            policies.append(
+                ToolPolicy(
+                    name=desc.qualified_name,
+                    description=desc.description or f"MCP tool {desc.tool_name}",
+                    permission_level=RISK_TO_PERMISSION.get(eff_level, "L3_WRITE_EXTERNAL"),
+                    source="mcp",
+                    server_name=server_name,
+                    mcp_tool_name=desc.tool_name,
+                    input_schema=dict(desc.input_schema or {}),
+                    is_manually_graded=bool(getattr(desc, "is_manually_graded", False)),
+                )
+            )
+        self._mcp_server_tools[server_name] = (targets, policies)
+        for agent_id in list(self._agents.keys()):
+            self._refresh_agent_dynamic_tools(agent_id)
+
+    def remove_mcp_server_tools(self, server_name: str) -> None:
+        """Remove all dynamically injected MCP tool policies for an unloaded server."""
+        if server_name in self._mcp_server_tools:
+            del self._mcp_server_tools[server_name]
+        for agent_id in list(self._agents.keys()):
+            self._refresh_agent_dynamic_tools(agent_id)
+
+    def get_dynamic_tools_for_agent(self, agent_id: str) -> list[ToolPolicy]:
+        matched: list[ToolPolicy] = []
+        for targets, policies in self._mcp_server_tools.values():
+            if "*" in targets or agent_id in targets:
+                matched.extend(policies)
+        return matched
+
+    def _refresh_agent_dynamic_tools(self, agent_id: str) -> None:
+        manifest = self._agents.get(agent_id)
+        if manifest is None:
+            return
+        static_tools = [t for t in manifest.tools if t.source != "mcp"]
+        manifest.tools = static_tools + self.get_dynamic_tools_for_agent(agent_id)
 
     def compact_catalog_text(self) -> str:
         lines = []
@@ -83,7 +157,7 @@ def build_default_registry() -> SubAgentRegistry:
         SubAgentManifest(
             agent_id="legal_agent",
             display_name="法律助手",
-            description="连接授权的租房 App (box-im)，综合房东脱敏信用、房源、合同条款与私聊记录进行法律风险分析。",
+            description="连接授权的租房 App (anyujia)，综合房东脱敏信用、房源、合同条款与私聊记录进行法律风险分析。",
             required_connectors=["boxim"],
             tools=[
                 ToolPolicy(

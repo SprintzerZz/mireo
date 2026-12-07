@@ -16,7 +16,7 @@ from app.security.crypto import decrypt_secret, encrypt_secret
 
 
 def generate_pkce_pair() -> tuple[str, str]:
-    """Generate RFC 7636 PKCE (code_verifier, S256 code_challenge) matching box-im OpenOAuthService."""
+    """Generate RFC 7636 PKCE (code_verifier, S256 code_challenge) matching anyujia OpenOAuthService."""
     verifier = secrets.token_urlsafe(48)
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
     challenge = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
@@ -24,7 +24,7 @@ def generate_pkce_pair() -> tuple[str, str]:
 
 
 class BoxIMClient:
-    """Async HTTP client for box-im Open Platform OAuth2 + 4D read-only rental APIs."""
+    """Async HTTP client for anyujia Open Platform OAuth2 + 4D read-only rental APIs."""
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
@@ -114,7 +114,7 @@ class BoxIMClient:
 async def get_valid_boxim_token(
     db: AsyncSession, user_id: int, client: BoxIMClient
 ) -> tuple[ExternalConnection | None, str | None]:
-    """Decrypt user's box-im OAuth token and auto-rotate via refresh_token if expiring soon."""
+    """Decrypt user's anyujia OAuth token and auto-rotate via refresh_token if expiring soon."""
     conn = await db.scalar(
         select(ExternalConnection).where(
             ExternalConnection.user_id == user_id,
@@ -158,6 +158,6 @@ async def get_valid_boxim_token(
 def _unwrap_boxim_result(body: Any) -> Any:
     if isinstance(body, dict) and "code" in body and "data" in body:
         if body["code"] != 200:
-            raise RuntimeError(body.get("message") or f"box-im error code {body['code']}")
+            raise RuntimeError(body.get("message") or f"anyujia error code {body['code']}")
         return body["data"]
     return body

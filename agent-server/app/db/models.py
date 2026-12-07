@@ -369,3 +369,55 @@ class GraphCheckpointWrite(Base):
     value_type: Mapped[str] = mapped_column(String(32), nullable=False)
     value_blob: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     task_path: Mapped[str] = mapped_column(String(256), default="")
+
+
+class MCPServerConfig(Base):
+    """Dynamic MCP server registry persisted in DB (replaces static-only .env MCP fields)."""
+
+    __tablename__ = "pa_mcp_server_config"
+    __table_args__ = (Index("idx_pa_mcp_srv_enabled", "is_enabled", "updated_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, default=next_id)
+    name: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    display_name: Mapped[str] = mapped_column(String(128), default="")
+    transport: Mapped[str] = mapped_column(String(24), default="streamable_http", nullable=False)
+    command: Mapped[str] = mapped_column(String(256), default="")
+    args_json: Mapped[list] = mapped_column(PortableJSON, default=list)
+    url: Mapped[str] = mapped_column(String(512), default="")
+    headers_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    env_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    target_agents_json: Mapped[list] = mapped_column(PortableJSON, default=list)
+    default_risk_level: Mapped[str] = mapped_column(String(8), default="L3", nullable=False)
+    timeout_seconds: Mapped[float] = mapped_column(Float, default=20.0, nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_builtin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )
+
+
+class MCPToolPolicyRecord(Base):
+    """Per-tool security grading & discovered JSON Schema cache for dynamic MCP tools.
+
+    Any newly discovered tool with is_manually_graded=False defaults strictly to L3 (HITL approval).
+    """
+
+    __tablename__ = "pa_mcp_tool_policy"
+    __table_args__ = (
+        UniqueConstraint("server_name", "tool_name", name="uk_pa_mcp_tool_policy"),
+        Index("idx_pa_mcp_tool_server", "server_name", "is_enabled"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, default=next_id)
+    server_name: Mapped[str] = mapped_column(String(64), nullable=False)
+    tool_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    risk_level: Mapped[str] = mapped_column(String(8), default="L3", nullable=False)
+    is_manually_graded: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="")
+    input_schema_json: Mapped[dict] = mapped_column(PortableJSON, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )

@@ -197,3 +197,38 @@ CREATE TABLE IF NOT EXISTS pa_sentinel_audit (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_pa_sentinel_user_time ON pa_sentinel_audit(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS pa_mcp_server_config (
+    id                 BIGINT PRIMARY KEY,
+    name               VARCHAR(64) NOT NULL UNIQUE,
+    display_name       VARCHAR(128) NOT NULL DEFAULT '',
+    transport          VARCHAR(24) NOT NULL DEFAULT 'streamable_http',
+    command            VARCHAR(256) NOT NULL DEFAULT '',
+    args_json          JSONB NOT NULL DEFAULT '[]'::jsonb,
+    url                VARCHAR(512) NOT NULL DEFAULT '',
+    headers_enc        TEXT,
+    env_enc            TEXT,
+    target_agents_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    default_risk_level VARCHAR(8) NOT NULL DEFAULT 'L3',
+    timeout_seconds    DOUBLE PRECISION NOT NULL DEFAULT 20.0,
+    is_enabled         BOOLEAN NOT NULL DEFAULT TRUE,
+    is_builtin         BOOLEAN NOT NULL DEFAULT FALSE,
+    revision           INT NOT NULL DEFAULT 1,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_pa_mcp_srv_enabled ON pa_mcp_server_config(is_enabled, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS pa_mcp_tool_policy (
+    id                 BIGINT PRIMARY KEY,
+    server_name        VARCHAR(64) NOT NULL,
+    tool_name          VARCHAR(128) NOT NULL,
+    risk_level         VARCHAR(8) NOT NULL DEFAULT 'L3',
+    is_manually_graded BOOLEAN NOT NULL DEFAULT FALSE,
+    is_enabled         BOOLEAN NOT NULL DEFAULT TRUE,
+    description        TEXT NOT NULL DEFAULT '',
+    input_schema_json  JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (server_name, tool_name)
+);
+CREATE INDEX IF NOT EXISTS idx_pa_mcp_tool_server ON pa_mcp_tool_policy(server_name, is_enabled);

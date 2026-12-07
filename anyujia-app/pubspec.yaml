@@ -1,5 +1,5 @@
 name: anyujia_app
-description: anyujia (formerly box-im) rental & IM mobile app with Personal Agent OAuth2 & DeepLink integration.
+description: anyujia rental & IM mobile app with Personal Agent OAuth2 & DeepLink integration.
 publish_to: "none"
 version: 1.0.0+1
 

@@ -112,7 +112,7 @@ async def run_legal_subagent(
         bundle = await boxim.get_evidence_bundle(access_token, target_id, chat_limit=200)
     except Exception as exc:
         return {
-            "summary": f"拉取租房 App 证据包失败（{exc}），请确认 `box-im` 已开启 `OPEN_PLATFORM_ENABLED=true` 且网络可达。",
+            "summary": f"拉取租房 App 证据包失败（{exc}），请确认 `anyujia` 已开启 `OPEN_PLATFORM_ENABLED=true` 且网络可达。",
             "artifacts": {"error": str(exc)},
             "cards": [],
             "pending_approvals": [],

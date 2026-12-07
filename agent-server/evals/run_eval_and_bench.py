@@ -479,7 +479,7 @@ async def bench_parallel_vs_sequential() -> dict[str, Any]:
         await asyncio.sleep(ms / 1000.0)
         return ms
 
-    # Simulate 3 concurrent tool/sub-agent external calls (Box-IM 280ms + 12306 MCP 240ms + Weather 180ms)
+    # Simulate 3 concurrent tool/sub-agent external calls (anyujia 280ms + 12306 MCP 240ms + Weather 180ms)
     delays = (280.0, 240.0, 180.0)
     seq_ms: list[float] = []
     par_ms: list[float] = []
@@ -878,7 +878,7 @@ def eval_rental_4d_disambiguation() -> dict[str, Any]:
         base_house = {"id": 88, "title": "西湖区文三路1203", "price": 4500, "payType": "押二付三"}
         base_credit = {"isVerifiedLandlord": True, "totalHouseCount": 4, "activeHouseCount": 3, "suspectedSubLandlord": True}
 
-        # Distractor case: landlord promised full refund on OTHER house #89 (excluded by Box-IM segmentation),
+        # Distractor case: landlord promised full refund on OTHER house #89 (excluded by anyujia segmentation),
         # plus an unanchored ambiguous message on half of cases
         other_msg = {
             "messageId": 100 + i,

@@ -10,6 +10,7 @@ from langgraph.graph import END, START, StateGraph
 from sqlalchemy import select
 
 from app.agents.manager import get_user_agent_by_key, list_user_agents, serialize_agent
+from app.connectors.mcp_tools import match_explicit_mcp_invocation
 from app.db.models import ExternalConnection, TaskBlackboardRecord
 from app.db.session import get_session_factory
 from app.graph.agents.custom_agent_runner import run_custom_agent
@@ -269,6 +270,30 @@ async def _node_plan_route(state: AgentGraphState, config: RunnableConfig) -> Ag
             )
             if sec_key not in selected:
                 selected.append(sec_key)
+        if not selected and hasattr(deps.mcp, "list_tool_descriptors"):
+            dyn_descs = deps.mcp.list_tool_descriptors(
+                enabled_only=True, exclude_builtin_servers=True
+            )
+            matched_mcp = match_explicit_mcp_invocation(msg, dyn_descs)
+            if matched_mcp is not None:
+                desc, _ = matched_mcp
+                target_pick = next(
+                    (
+                        t
+                        for t in (desc.target_agents or [])
+                        if t != "*" and (t in user_agent_keys or deps.registry.get(t))
+                    ),
+                    None,
+                )
+                if target_pick is None:
+                    cap_token = f"mcp:{desc.server_name}"
+                    cap_agent = next(
+                        (a for a in user_agents if cap_token in (a.get("capabilities") or [])),
+                        None,
+                    )
+                    if cap_agent is not None:
+                        target_pick = str(cap_agent["agent_key"])
+                selected.append(target_pick or "secretary_agent")
         if not selected and followup.get("is_followup") and followup.get("last_agent_id"):
             last_aid = str(followup["last_agent_id"])
             if last_aid in user_agent_keys or deps.registry.get(last_aid):

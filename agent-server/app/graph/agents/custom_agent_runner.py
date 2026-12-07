@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from app.agents.manager import list_user_agents, run_agent_daily_brief
+from app.connectors.mcp_tools import match_explicit_mcp_invocation, run_dynamic_mcp_tools_for_subagent
 from app.db.models import CustomAgent
 from app.graph.agents.device_hand_agent import run_device_hand_subagent
 from app.graph.agents.legal_agent import run_legal_subagent
@@ -20,7 +21,7 @@ _CLAUSE_PASTE_HINTS = (
     "单方解除", "随时涨租", "维修责任", "概不退还", "免责条款", "滞纳金",
     "转租", "自动续约", "赔偿", "霸王条款",
 )
-_BOXIM_HINTS = ("anyujia", "安寓家", "租房app", "租房 app", "box-im", "boxim", "我的租房合同", "授权", "房东信用", "聊天记录")
+_BOXIM_HINTS = ("anyujia", "安寓家", "租房app", "租房 app", "我的租房合同", "授权", "房东信用", "聊天记录")
 _BRIEF_HINTS = ("每日简报", "今日简报", "今天行程和天气", "天气与12306", "天气与 12306", "分析今天", "每日巡检")
 _CONTRACT_RENT_RE = re.compile(r"月租[金]?[：:为]?\s*(\d{3,6})\s*元?")
 _CONTRACT_DEPOSIT_RE = re.compile(r"押金[：:为]?\s*(\d{3,6})\s*元?")
@@ -159,7 +160,7 @@ async def _build_handoff_card(
 
 
 def _looks_like_direct_contract_text(message: str) -> bool:
-    """Detect when user directly pasted contract clauses rather than asking to pull from box-im."""
+    """Detect when user directly pasted contract clauses rather than asking to pull from anyujia."""
     low = message.lower()
     if any(k in low for k in _BOXIM_HINTS):
         return False
@@ -292,6 +293,27 @@ async def run_custom_agent(
             "pending_approvals": [],
         }
 
+    # 0.5 Explicit dynamic MCP tool invocation bound to this Agent (strictly Sentinel-gated)
+    if hasattr(deps.mcp, "list_tool_descriptors"):
+        bound_descs = deps.mcp.list_tool_descriptors(
+            agent_id=agent.agent_key,
+            capabilities=caps,
+            enabled_only=True,
+            exclude_builtin_servers=True,
+        )
+        if bound_descs and match_explicit_mcp_invocation(message, bound_descs) is not None:
+            mcp_out = await run_dynamic_mcp_tools_for_subagent(
+                agent_id=agent.agent_key,
+                message=message,
+                deps=deps,
+                capabilities=caps,
+                system_prompt=agent.system_prompt or f"你是专属智能体「{agent.name}」。",
+                model=None,
+            )
+            if mcp_out is not None:
+                mcp_out["cards"] = _tag_cards(mcp_out.get("cards", []), agent.agent_key)
+                return mcp_out
+
     # 1. Explicit daily brief trigger on an Agent with weather/trip capabilities
     if (
         any(h in message for h in _BRIEF_HINTS)
@@ -380,6 +402,23 @@ async def run_custom_agent(
         if w.get("title")
     ]
     model = get_chat_model(deps.settings, tier="P0_PRIMARY")
+    # Inject dynamic MCP JSON Schema tools into general/custom Sub-Agent when bound
+    mcp_llm_out = await run_dynamic_mcp_tools_for_subagent(
+        agent_id=agent.agent_key,
+        message=message,
+        deps=deps,
+        capabilities=caps,
+        system_prompt=agent.system_prompt or f"你是用户的专属智能体「{agent.name}」，职责：{agent.role_title}。",
+        context_block=(
+            f"【关联用户记忆】\n{packed.render_wiki_block()}\n\n"
+            f"【近期对话】\n{packed.render_history_block(assistant_label=agent.name)}"
+        ),
+        model=model,
+    )
+    if mcp_llm_out is not None:
+        mcp_llm_out["cards"] = _tag_cards(mcp_llm_out.get("cards", []), agent.agent_key)
+        return mcp_llm_out
+
     if model is not None:
         try:
             wiki_block = packed.render_wiki_block()

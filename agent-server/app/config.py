@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     redis_enabled: bool = False
     redis_ws_channel: str = "pa:ws:broadcast"
+    redis_mcp_channel: str = "pa:mcp:config"
     node_id: str = ""
 
     # LangGraph Checkpointer ("auto" -> PG if postgresql, Redis if redis_enabled, else BoundedMemory)
@@ -83,8 +84,9 @@ class Settings(BaseSettings):
     mcp_weather_args: str = ""
     mcp_weather_url: str = ""
     weather_open_meteo_fallback: bool = True
+    mcp_allow_dynamic_stdio: bool = True
 
-    # anyujia (box-im) Open Platform (Phase 2 integration)
+    # anyujia Open Platform (Phase 2 integration)
     boxim_base_url: str = "http://localhost:8888"
     boxim_oauth_authorize_url: str = "anyujia://oauth/authorize"
     boxim_oauth_web_consent_url: str = "http://10.0.2.2:8888/open/oauth/consent"

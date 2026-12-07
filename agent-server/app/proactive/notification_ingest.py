@@ -225,7 +225,7 @@ async def ingest_android_notification(
             reminder_id=str(rem.id),
         )
 
-    # 4. Case C: box-im rental contract / viewing appointment notification bridge
+    # 4. Case C: anyujia rental contract / viewing appointment notification bridge
     is_rental = (
         "boxim" in package_name.lower()
         or "box.im" in package_name.lower()

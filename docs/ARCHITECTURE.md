@@ -1,8 +1,8 @@
 # Personal Agent（独立多子智能体手机 App）系统架构设计文档
 
 > **版本**：v1.0  
-> **目标仓库**：`d:\Project\person agent`（独立新 App 与多租户 Agent 后端）  
-> **首批授权联动系统**：`D:\Project\box-im`（已有租房 App，Java Spring Boot 3.3 + uni-app）  
+> **目标仓库**：`personal-agent`（独立多智能体移动端 App 与多租户 Agent 后端）  
+> **首批授权联动系统**：`anyujia`（安寓家租房与 IM 平台，Java Spring Boot 3.3 + Flutter）  
 > **设计定位**：面向真实 C 端用户、可上架 iOS / Android / 鸿蒙应用市场的独立个人 AI 总管产品
 
 ---
@@ -12,12 +12,12 @@
 ### 1.1 产品愿景
 构建一个**独立的手机端 Personal Agent（个人 AI 总管）App**。它内部采用 **「1 个总控大脑 + N 个领域子 Agent」** 的插件化架构，并作为用户的个人隐私代理，按需连接用户授权的第三方 App 与外部生活服务：
 
-* **法律助手 Sub-Agent（首批核心场景）**：经用户 OAuth 2.0 授权连接租房 App（`box-im`），拉取**房东主体信用（脱敏）+ 房源信息 + 电子/聊天合同 + 房东租客私聊记录**四维证据，进行合同风险审查、口头承诺与书面条款冲突核验，并在签约/聊天出现高危信号时主动预警；未来平滑扩展至外部拍照合同与微信聊天截图分析。
+* **法律助手 Sub-Agent（首批核心场景）**：经用户 OAuth 2.0 授权连接租房 App（`anyujia`），拉取**房东主体信用（脱敏）+ 房源信息 + 电子/聊天合同 + 房东租客私聊记录**四维证据，进行合同风险审查、口头承诺与书面条款冲突核验，并在签约/聊天出现高危信号时主动预警；未来平滑扩展至外部拍照合同与微信聊天截图分析。
 * **秘书 Sub-Agent（首批高频场景）**：接入 **12306 MCP、天气 MCP、地图 MCP** 与日程管理，覆盖高铁查票/换乘规划、出票短信自动建行程、发车/天气/通勤主动提醒，并与租房业务联动（看房预约、交租日、合同到期续租提醒）。
 * **可扩展 Sub-Agent 生态**：遵循统一插件协议，后续可低成本接入财务记账、健康管理、求职/办公等子 Agent。
 
 ### 1.2 核心架构原则
-1. **严格解耦、最小侵入**：Personal Agent 为独立产品与独立账号体系；`box-im` 仅作为被授权的外部资源提供方，通过标准 OAuth 2.0 + 只读 Open API / MCP + 签名 Webhook 开放能力，不耦合彼此数据库。
+1. **严格解耦、最小侵入**：Personal Agent 为独立产品与独立账号体系；`anyujia` 仅作为被授权的外部资源提供方，通过标准 OAuth 2.0 + 只读 Open API / MCP + 签名 Webhook 开放能力，不耦合彼此数据库。
 2. **多租户零信任隔离**：所有会话、记忆、授权 Token、向量检索均强制按 `user_id` 隔离；严禁信任客户端传入用户 ID，严禁 LLM 自由编造跨用户工具参数。
 3. **读写分级与人机确认（HITL）**：读操作（查合同、查余票、查天气）丝滑静默执行；写操作与外发动作（写日历、外发消息、跳转支付）必须弹出确认卡片经用户批准。
 4. **主动克制、反馈进化**：借鉴 `simplexai-labs/linger` 的主动秘书与实体记忆理念（干净自研实现，避免商用托管协议冲突），用**实体化个人 Wiki 记忆**打通跨子 Agent 上下文，用**用户轻反馈闭环**动态调优提醒策略，防止沦为骚扰推送。
@@ -33,13 +33,13 @@
 | :--- | :--- | :--- |
 | **Agent 后端语言与 Web** | **Python 3.12 + FastAPI + Pydantic v2** | AI 领域事实标准；原生 `async/await`、SSE 流式输出、WebSocket 与强类型结构化卡片 Schema 校验 |
 | **多子 Agent 编排引擎** | **LangGraph** | 业界采用最广的生产级状态图引擎；原生支持多子图协作、PostgreSQL Checkpointer 持久化与 `interrupt()` 人工审批断点 |
-| **外部工具协议** | **MCP (Model Context Protocol)** | 统一连接 `box-im` 租房能力、开源 `12306-mcp`、高德地图 MCP、天气 MCP，避免工具胶水代码 |
+| **外部工具协议** | **MCP (Model Context Protocol)** | 统一连接 `anyujia` 租房能力、开源 `12306-mcp`、高德地图 MCP、天气 MCP，避免工具胶水代码 |
 | **核心数据库 & 向量** | **PostgreSQL 16 + `pgvector`** | 单库统一承接业务表、LangGraph Checkpoint、实体 Wiki 记忆与语义向量检索，极简运维 |
 | **缓存与异步调度** | **Redis 7 + ARQ / Celery + APScheduler** | 限流配额、推送冷却窗口、高/中/低优先级任务队列、定时主动提醒与夜间记忆整理 |
 | **模型网关与多级路由** | **LiteLLM / OpenAI 兼容层（DashScope Qwen 为主力）** | 统一多模型接入与降级容灾；按任务优先级路由旗舰模型 / 轻量模型 / Batch API 控制成本 |
 | **可观测性与评测** | **Langfuse（开源自托管）+ OpenTelemetry** | 追踪 Supervisor → Sub-Agent → MCP 全链路耗时与 Token 消耗，支撑离线回归评测 |
 | **独立手机端 App** | **Flutter（Dart 3 + Riverpod + Dio + SSE）** | 端云采用统一 REST + SSE + WebSocket + Push 协议；Flutter 自绘引擎提供顺滑的流式对话、复杂交互卡片动效与 iOS/Android/鸿蒙原生级一致性体验 |
-| **`box-im` 开放侧改造** | **Java 17 + Spring Boot 3.3.1（现有栈）** | 复用现有登录态、Kafka、MySQL 与 `com.boxim.legal`，仅增量增加 OAuth2、只读开放门面与 Webhook 转发 |
+| **`anyujia` 开放侧改造** | **Java 17 + Spring Boot 3.3.1（现有栈）** | 复用现有登录态、Kafka、MySQL 与租房法律风控模块，仅增量增加 OAuth2、只读开放门面与 Webhook 转发 |
 
 ---
 
@@ -83,13 +83,13 @@ flowchart TD
 
     subgraph Connectors["Connector 与 MCP 网关层"]
         OAuth_Vault["OAuth2 令牌加密托管库 (AES-256-GCM)"]
-        MCP_Box["box-im Connector / MCP Client"]
+        MCP_Box["anyujia Connector / MCP Client"]
         MCP_12306["12306 MCP Server"]
         MCP_Life["天气 / 高德地图 MCP Server"]
     end
 
     subgraph External["外部授权与生态服务"]
-        BoxIM["租房 App: D:/Project/box-im (OAuth2 + Open API + Webhook)"]
+        BoxIM["租房 App: anyujia (OAuth2 + Open API + Webhook)"]
         Rail["12306 实时余票与车次数据"]
         MapW["天气与地理路线 API"]
     end
@@ -138,17 +138,17 @@ sequenceDiagram
     actor U as 手机端用户
     participant App as Personal Agent App
     participant Sup as Supervisor 总控 (LangGraph)
-    participant Box as 租房 App (box-im)
+    participant Box as 租房 App (anyujia)
     participant Legal as 法律助手 Sub-Agent
     participant Sec as 秘书 Sub-Agent
     participant MCP as 12306 & 天气/地图 MCP
 
     U->>App: 发送自然语言请求
     App->>Sup: POST /api/v1/chat/stream (JWT)
-    Sup->>Sup: 检查用户是否已授权 box-im
+    Sup->>Sup: 检查用户是否已授权 anyujia
     alt 尚未授权或 Token 已失效
         Sup-->>App: 推送 oauth_connect_card (按需授权卡)
-        U->>Box: 点击卡片拉起 box-im OAuth2 授权页并同意 Scope
+        U->>Box: 点击卡片拉起 anyujia OAuth2 授权页并同意 Scope
         Box-->>App: 回调 auth_code (PKCE)
         App->>Sup: POST /api/v1/connectors/boxim/callback 换取 Token 并自动续跑
     end
@@ -177,7 +177,7 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-    participant Box as box-im 后端 (Kafka)
+    participant Box as anyujia 后端 (Kafka)
     participant Wh as Agent Webhook 接收器
     participant Pro as Proactive 主动引擎
     participant Legal as 法律助手 Sub-Agent
@@ -253,7 +253,7 @@ class TaskBlackboard(BaseModel):
    · 重点检测：二房东转租授权缺失、高举报房东、霸王违约金条款
    ↓
 [法规依据检索与核验]
-   · 阶段一：可直接委托调用 box-im 现有 com.boxim.legal 规则审查与三路法规 RAG，叠加本侧房东画像
+   · 阶段一：可直接委托调用 anyujia 现有规则审查与三路法规 RAG，叠加本侧房东画像
    · 阶段二：在 Personal Agent 侧独立沉淀《民法典》租赁编及地方条例向量库，支持非平台合同
    ↓
 [证据锚点绑定 + 强制免责声明 + 生成 legal_risk_card]
@@ -265,8 +265,8 @@ class TaskBlackboard(BaseModel):
   * **查票与规划**：通过 MCP Client 连接开源 `12306-mcp`（支持查余票、中转、经停站、车次筛选）；
   * **购票合规闭环**：输出 `train_plan_card`，点击按钮通过 URL Scheme / DeepLink 拉起官方 12306 App 人工实名确认支付；
   * **行程零侵入入库**：支持用户复制/转发 12306 出票短信或订单文本给秘书，用轻量模型抽取 `车次 / 日期 / 出发到达站 / 发车时间 / 座位 / 检票口` 存入 `pa_trip_itinerary`，自动创建发车前提醒任务。
-* **天气与通勤模块**：接入天气 MCP + 高德地图 MCP；结合用户的常驻城市或 `box-im` 房源 `longitude/latitude`（GCJ-02），在看房日、出行日自动给穿衣/带伞建议与交通耗时预估。
-* **租房全生命周期提醒**：消费 `box-im` 合同与预约数据，自动计算并维护：
+* **天气与通勤模块**：接入天气 MCP + 高德地图 MCP；结合用户的常驻城市或 `anyujia` 房源 `longitude/latitude`（GCJ-02），在看房日、出行日自动给穿衣/带伞建议与交通耗时预估。
+* **租房全生命周期提醒**：消费 `anyujia` 合同与预约数据，自动计算并维护：
   * 看房预约确认 → 看房前 2 小时提醒 + 导航 + 现场验房避坑清单；
   * 电子合同生效 → 按 `pay_type`（押一付一/押一付三等）推算每月交租日前 3 天提醒；
   * 合同到期前 30 天 → 提醒是否续租或提前书面告知退租（防止自动续约/扣押金纠纷）。
@@ -318,7 +318,7 @@ class SubAgentManifest(BaseModel):
 | 权限级别 | 动作示例 | 执行策略 |
 | :--- | :--- | :--- |
 | **L0 公共只读** | 查 12306 余票、查天气、查路线、查公开法规 | **静默自动执行**，无需确认 |
-| **L1 私有只读** | 拉取已授权 `box-im` 合同/房源/聊天/脱敏房东信用、读个人 Wiki | 校验 OAuth Scope 有效后**静默自动执行**；若未授权则吐出 `oauth_connect_card` |
+| **L1 私有只读** | 拉取已授权 `anyujia` 合同/房源/聊天/脱敏房东信用、读个人 Wiki | 校验 OAuth Scope 有效后**静默自动执行**；若未授权则吐出 `oauth_connect_card` |
 | **L2 本地状态写入** | 新增个人日程、写入手机系统日历、更新 Wiki 偏好 | 默认触发 LangGraph `interrupt()` 吐出 `approval_action_card`；用户可对该类勾选“以后自动允许” |
 | **L3 外部敏感写/外发** | 向房东发送交涉消息、跳转 12306 下单支付、解绑账号 | **强制每次弹窗确认**，绝不允许自动静默执行 |
 
@@ -327,26 +327,26 @@ class SubAgentManifest(BaseModel):
 | 优先级 | 业务场景 | 队列与模型策略 | 成本与稳定性设计 |
 | :--- | :--- | :--- | :--- |
 | **P0 实时交互** | 手机端用户主动对话、法律追问、审批恢复 | 独立高优协程池 + 主力推理模型（如 `qwen-plus`） | 独立 RPM 限流池，保障首字延迟（TTFT < 1.5s） |
-| **P1 即时事件** | `box-im` 待签合同初审、高危聊天预警、临近发车变动 | 异步高优队列（ARQ/Celery `high`）+ 规则前置过滤 + 主力模型 | 聊天关键词先走本地正则/词典过滤，95% 常规闲聊零 LLM 调用 |
+| **P1 即时事件** | `anyujia` 待签合同初审、高危聊天预警、临近发车变动 | 异步高优队列（ARQ/Celery `high`）+ 规则前置过滤 + 主力模型 | 聊天关键词先走本地正则/词典过滤，95% 常规闲聊零 LLM 调用 |
 | **P2 定时巡检** | 12306 短信解析、早间天气简报、交租/看房提醒文案生成 | 普通队列 + 轻量模型（如 `qwen-turbo` / `qwen-flash`） | 定时任务按用户 ID 哈希打散在时间窗内执行，防整点雪崩 |
 | **P3 夜间离线** | 个人实体 Wiki 夜间合并整理、负反馈策略复盘 | 低谷批处理队列（02:00~05:00）+ Batch API | 错峰降本 50%，失败可安全重试不影响白天体验 |
 
 ---
 
-## 6. `box-im` 开放授权与双向接口契约
+## 6. `anyujia` 开放授权与双向接口契约
 
-针对 [D:\Project\box-im](file:///D:/Project/box-im/README.md) 的最小侵入式改造方案：
+针对 `anyujia`（安寓家）开放平台的最小侵入式联动方案：
 
 ### 6.1 OAuth 2.0（Authorization Code + PKCE）授权契约
 
-* **授权端点（`box-im` 新增）**：
-  * `GET /open/oauth/authorize`：展示授权页（需 `box-im` 登录态），列出本次申请的 Scope 中文说明；
+* **授权端点（`anyujia` 新增）**：
+  * `GET /open/oauth/authorize`：展示授权页（需 `anyujia` 登录态），列出本次申请的 Scope 中文说明；
   * `POST /open/oauth/approve`：用户确认后生成一次性 `code`（TTL 5 分钟，绑定 `code_challenge`）并重定向回 Personal Agent DeepLink/Callback；
   * `POST /open/oauth/token`：Personal Agent 后端用 `client_id + client_secret + code + code_verifier` 换取 `access_token`（2h）与 `refresh_token`（30d，支持轮换）；
   * `POST /open/oauth/revoke`：用户在任一 App 解绑时立即吊销令牌并停止 Webhook 推送。
 * **细粒度 Scope 定义**：
 
-| Scope | 对应 `box-im` 数据源 | 权限与脱敏说明 |
+| Scope | 对应 `anyujia` 数据源 | 权限与脱敏说明 |
 | :--- | :--- | :--- |
 | `rent:profile.read` | `im_user` | 仅返回脱敏昵称、头像、用户外部唯一标识（`open_id`） |
 | `rent:contract.read` | `rent_contract` + 对象存储 PDF | 仅限 `tenant_id = 授权用户` 的合同；返回条款快照与临时只读解析文本（**不暴露永久公网 URL**） |
@@ -354,12 +354,12 @@ class SubAgentManifest(BaseModel):
 | `rent:chat.read` | `im_private_message`、`im_file_info` | 读取前**先冲刷 Redis 私聊暂存区**，**过滤 `im_message_deletion` 已删消息与撤回消息**；仅返回文字与经 `im_file_info` 校验的合同文件元数据，上限 300 条 |
 | `rent:landlord_credit.read` | `im_user`、`rent_landlord_apply`、`rent_house_report`、`rent_house_review` | **严格脱敏聚合**：仅返回是否认证房东、认证凭证类型（房产证/转租授权书）、已核实举报次数与原因分布、租后评分均值与高频标签；**严禁返回房东身份证号、真实手机号与证件原图** |
 | `rent:appointment.read` | `rent_appointment` | 仅返回当前用户的看房预约时间、状态与关联房源 ID |
-| `rent:legal.invoke` | 现有 `com.boxim.legal` 服务 | 可选复用 `box-im` 已有规则审查与法规检索结果 |
+| `rent:legal.invoke` | `anyujia` 法律风控服务 | 可选复用 `anyujia` 已有规则审查与法规检索结果 |
 | `rent:events.subscribe` | Kafka 业务事件转发 | 授权向 Personal Agent 推送该用户相关的租房事件 Webhook |
 
-### 6.2 `box-im` 只读 Open API 门面清单
+### 6.2 `anyujia` 只读 Open API 门面清单
 
-所有接口均通过 `Authorization: Bearer <oauth_access_token>` 鉴权，`box-im` 从 Token 解析授权用户与允许的 Scope（严禁由请求参数决定 `tenantId`）：
+所有接口均通过 `Authorization: Bearer <oauth_access_token>` 鉴权，`anyujia` 从 Token 解析授权用户与允许的 Scope（严禁由请求参数决定 `tenantId`）：
 
 | 方法与路径 | 所需 Scope | 用途 |
 | :--- | :--- | :--- |
@@ -368,9 +368,9 @@ class SubAgentManifest(BaseModel):
 | `GET /open/v1/rent/chats/{peerOpenId}/messages` | `rent:chat.read` | 拉取与指定房东的最近私聊文字及已登记合同文件列表（支持 `afterSeq` 增量拉取） |
 | `GET /open/v1/rent/landlords/{landlordOpenId}/credit` | `rent:landlord_credit.read` | 获取脱敏房东信用画像 |
 | `GET /open/v1/rent/appointments` | `rent:appointment.read` | 获取待进行/已确认的看房预约列表（含房源城市与经纬度） |
-| `POST /open/v1/rent/legal/rule-check` | `rent:legal.invoke` | （可选）复用 `box-im` 现有规则引擎与法规库执行快速初审 |
+| `POST /open/v1/rent/legal/rule-check` | `rent:legal.invoke` | （可选）复用 `anyujia` 现有规则引擎与法规库执行快速初审 |
 
-### 6.3 签名 Webhook 事件契约（`box-im` → Personal Agent）
+### 6.3 签名 Webhook 事件契约（`anyujia` → Personal Agent）
 
 * **投递地址**：`POST https://<agent-api>/api/v1/webhooks/boxim`
 * **安全验签**：请求头携带 `X-BoxIM-Event-Id`（全局唯一幂等 ID）、`X-BoxIM-Timestamp`（防 5 分钟重放）、`X-BoxIM-Signature`（`HMAC-SHA256(webhook_secret, timestamp + "." + raw_body)`）。
@@ -379,7 +379,7 @@ class SubAgentManifest(BaseModel):
   2. `CONTRACT_SIGNED`：合同签署完成 → 触发秘书助手生成交租日与到期前 30 天提醒计划，写入租房实体 Wiki；
   3. `APPOINTMENT_CONFIRMED`：房东确认看房预约 → 触发秘书助手准备看房前提醒、天气与路线/12306 联动建议；
   4. `CHAT_CONTRACT_FILE_SENT`：私聊中对方发送 PDF/DOCX 文件 → 触发轻量提示“收到疑似合同文件，是否立即审查？”；
-  5. `CHAT_RISK_SIGNAL`（可选）：`box-im` 侧轻量正则命中高频敏感词（如“先打定金/不退押金/违约金”）且距离上次提醒超过冷却期 → 通知 Personal Agent 决定是否静默提醒租客。
+  5. `CHAT_RISK_SIGNAL`（可选）：`anyujia` 侧轻量正则命中高频敏感词（如“先打定金/不退押金/违约金”）且距离上次提醒超过冷却期 → 通知 Personal Agent 决定是否静默提醒租客。
 
 ---
 
@@ -578,8 +578,8 @@ CREATE TABLE pa_webhook_event_log (
 );
 ```
 
-### 7.2 `box-im` 侧轻量增量表（MySQL 8）
-仅需在 `box-im` 增加 3 张表支撑开放平台能力，不改任何原有租房/IM 表结构：
+### 7.2 `anyujia` 侧轻量增量表（MySQL 8）
+仅需在 `anyujia` 增加 3 张表支撑开放平台能力，不改任何原有租房/IM 表结构：
 1. `open_oauth_client`（登记 Personal Agent 应用的 `client_id`、加密 `client_secret`、合法 `redirect_uri`、Webhook URL 与 Secret）；
 2. `open_oauth_token`（记录 `user_id`、`client_id`、授权 `scopes`、`access_token_hash`、`refresh_token_hash`、过期与撤销时间）；
 3. `open_webhook_outbox`（事务性 Outbox 表，保证租房合同/看房预约事件可靠异步投递至 Personal Agent，带重试与死信标记）。
@@ -595,7 +595,7 @@ CREATE TABLE pa_webhook_event_log (
    * 底部/顶部芯片：一键切入专项上下文（`租房法律审查`、`查 12306`、`今日天气与行程`）。
 2. **「提醒」Tab（主动秘书卡片流）**：按时间轴聚合所有待处理卡片（合同预警、交租倒计时、看房预约、高铁发车），每张卡片带 `已处理 / 稍后 / 早点提醒 / 减少此类` 轻反馈按钮。
 3. **「记忆」Tab（个人 Wiki 档案）**：可视化展示「我的租房档案」「我的出行习惯」等实体页，允许用户一键纠错、关闭某类记忆或彻底清空。
-4. **「连接」Tab（授权 App 管理中心）**：展示已连接/可连接生态（`租房 App (box-im)`、系统日历、离线推送开关），清晰展示已开放 Scope 列表，支持**一键撤销授权**。
+4. **「连接」Tab（授权 App 管理中心）**：展示已连接/可连接生态（`anyujia 租房 App`、系统日历、离线推送开关），清晰展示已开放 Scope 列表，支持**一键撤销授权**。
 
 ### 8.2 端云统一富卡片协议（`CardPayload`）
 
@@ -621,7 +621,7 @@ CREATE TABLE pa_webhook_event_log (
     "disclaimer": "结果仅供法律信息参考，不构成正式律师意见。"
   },
   "actions": [
-    { "type": "deeplink", "label": "去租房 App 查看合同", "url": "boxim://contract/10086" },
+    { "type": "deeplink", "label": "去租房 App 查看合同", "url": "anyujia://contract/10086" },
     { "type": "prompt", "label": "帮我起草与房东的修改话术", "text": "帮我针对第8条写一段温和坚定的协商话术" }
   ],
   "feedback_enabled": true
@@ -637,7 +637,7 @@ CREATE TABLE pa_webhook_event_log (
 1. **Token 与隐私数据加密**：
    * `pa_external_connection` 中的 OAuth Token 采用信封加密（AES-256-GCM），密钥托管于环境变量/KMS，禁止明文落日志；
    * **入模 PII 脱敏中间件**：发往云端大模型前，自动对身份证号、银行卡号、精确手机号掩码替换（保留最后 4 位用于核对）；
-   * **数据最小化保留**：从 `box-im` 拉取的原始私聊记录仅用于当次分析与证据摘要，默认**不永久复制全量原始聊天明文**，仅沉淀脱敏后的关键法律风险结论与证据锚点。
+   * **数据最小化保留**：从 `anyujia` 拉取的原始私聊记录仅用于当次分析与证据摘要，默认**不永久复制全量原始聊天明文**，仅沉淀脱敏后的关键法律风险结论与证据锚点。
 2. **多租户防越权（防 Prompt Injection 越权读他人数据）**：
    * Tool 执行层通过 LangGraph `RunnableConfig["configurable"]["user_id"]` 注入当前登录用户，**Tool 入参签名中不暴露 `user_id` 给大模型填写**，彻底杜绝提示词注入导致越权查询。
 3. **可观测性与自动化评测（Langfuse）**：
@@ -651,47 +651,45 @@ CREATE TABLE pa_webhook_event_log (
 
 ## 10. 推荐工程目录结构与分期落地路线
 
-### 10.1 `d:\Project\person agent` 推荐目录结构
+### 10.1 `personal-agent` 推荐目录结构
 
 ```text
-d:\Project\person agent\
-├── docs\
+personal-agent/
+├── docs/
 │   └── ARCHITECTURE.md                  # 本架构设计文档
-├── deploy\
+├── deploy/
 │   └── docker-compose.yml               # PostgreSQL(pgvector) + Redis + Langfuse + MCP 服务
-├── agent-server\                        # Python 独立多子 Agent 后端
+├── agent-server/                        # Python 独立多子 Agent 后端
 │   ├── pyproject.toml
-│   ├── app\
+│   ├── app/
 │   │   ├── main.py                      # FastAPI 入口
 │   │   ├── config.py                    # 环境配置 & 多级模型路由配置
-│   │   ├── api\                         # auth / chat(SSE) / approvals / connectors / wiki / webhooks
-│   │   ├── graph\
+│   │   ├── api/                         # auth / chat(SSE) / approvals / connectors / mcp / wiki / webhooks
+│   │   ├── graph/
 │   │   │   ├── state.py                 # LangGraph 全局 State & TaskBlackboard
 │   │   │   ├── supervisor.py            # Supervisor 总控路由与汇总
+│   │   │   ├── dag_scheduler.py         # DAG 依赖感知拓扑波次调度器
 │   │   │   ├── registry.py              # Sub-Agent / Skill 动态注册中心
-│   │   │   └── agents\
+│   │   │   └── agents/
 │   │   │       ├── legal_agent.py       # 法律助手 Sub-Agent 子图
-│   │   │       └── secretary_agent.py   # 秘书 Sub-Agent 子图 (12306/天气/日程)
-│   │   ├── connectors\
-│   │   │   ├── oauth_vault.py           # OAuth2 Token 加密存储与自动刷新
-│   │   │   ├── boxim_client.py          # box-im Open API 封装 (含四维证据包)
-│   │   │   └── mcp_manager.py           # 12306-mcp / 天气 / 地图 MCP Client 池
-│   │   ├── memory\
+│   │   │       ├── secretary_agent.py   # 秘书 Sub-Agent 子图 (12306/天气/日程)
+│   │   │       └── device_hand_agent.py # 手机长手 Sub-Agent 子图
+│   │   ├── connectors/
+│   │   │   ├── boxim_client.py          # anyujia Open API 封装 (含四维证据包)
+│   │   │   ├── mcp_manager.py           # 热插拔 MCP Client 池 (DB 配置 + Redis Pub/Sub 同步)
+│   │   │   └── mcp_tools.py             # JSON Schema 自动转换 + Sentinel L3 兜底门禁
+│   │   ├── memory/
 │   │   │   ├── wiki_store.py            # 实体化个人 Wiki 读写与向量检索
 │   │   │   └── nightly_consolidator.py  # 夜间记忆整理与冲突合并
-│   │   ├── proactive\
-│   │   │   ├── scheduler.py             # 定时巡检与事件触发分发
-│   │   │   ├── policy_refiner.py        # 负反馈夜间策略自进化
-│   │   │   └── push_dispatcher.py       # 离线 Push + 冷却频控
-│   │   ├── security\
-│   │   │   ├── pii_masker.py            # PII 脱敏中间件
-│   │   │   └── webhook_verify.py        # HMAC-SHA256 验签
-│   │   └── models\                      # SQLAlchemy ORM & Alembic 迁移脚本
-│   └── tests\                           # 单元测试 + Agent 回归评测
-└── agent-app\                           # 独立手机端 App (Flutter)
-    ├── lib\
-    │   ├── features\                    # chat(总管对话) / reminders(提醒卡片流) / wiki(个人记忆) / connectors(授权中心)
-    │   └── shared\cards\                # 标准化富交互卡片组件库 (CardPayload 渲染器)
+│   │   ├── proactive/
+│   │   │   ├── scheduler.py             # 定时巡检与分布式锁调度
+│   │   │   └── device_hand.py           # 跨节点 WebSocket 推送与手机长手 RPC
+│   │   └── security/
+│   │       ├── sentinel.py              # SentinelGate L0~L3 门禁与审计
+│   │       └── crypto.py                # AES-256-GCM 加密 / PII 脱敏 / HMAC 验签
+│   └── tests/                           # 单元测试 + Agent 回归评测
+├── agent-app/                           # 独立手机端 App (Flutter)
+└── anyujia-app/                         # anyujia（安寓家）联动端侧 App (Flutter)
 ```
 
 ### 10.2 分期实施路线图
@@ -699,5 +697,5 @@ d:\Project\person agent\
 | 阶段 | 目标与交付物 | 验收里程碑 |
 | :--- | :--- | :--- |
 | **Phase 1：独立底座 + 秘书 Sub-Agent MVP** | 1. 搭建 `agent-server`（FastAPI + LangGraph + PG/pgvector + Redis）与基础设施 Docker Compose；<br>2. 实现 Supervisor + 秘书 Sub-Agent + 接入 `12306-mcp` 与天气 MCP；<br>3. 跑通 12306 短信解析建行程 + 定时主动提醒 + 手机端对话/卡片流 | 手机端可流畅查高铁/天气、粘贴 12306 短信自动建提醒、发车前收到离线推送与反馈按钮 |
-| **Phase 2：`box-im` 开放授权 + 法律助手 Sub-Agent** | 1. 在 `D:\Project\box-im` 实现 OAuth 2.0（PKCE）、四维只读 Open API（含脱敏房东信用）与签名 Webhook；<br>2. 在 `agent-server` 实现按需 `oauth_connect_card` + `legal_agent` 四维冲突审查 + 待签合同主动预警 | 手机端首次问租房问题弹出授权卡，授权后自动输出房东信用+房源+合同+聊天四维风险报告；新合同待签自动推送预警 |
-| **Phase 3：跨子 Agent 协同 + 实体 Wiki 自进化** | 1. 跑通 `TaskBlackboard` 并行协同（预约看房自动联动合同审查 + 12306 + 天气 + 路线）；<br>2. 上线夜间 `pa_entity_wiki` 整理、手机端记忆编辑页与负反馈策略自进化；<br>3. 接入 Langfuse 全链路观测与回归评测集 | 多 Agent 共享个人实体档案生效，用户点击“早点提醒/减少此类”后次日提醒行为自动适配，具备正式 C 端公测能力 |
+| **Phase 2：`anyujia` 开放授权 + 法律助手 Sub-Agent** | 1. 在 `anyujia` 开放平台实现 OAuth 2.0（PKCE）、四维只读 Open API（含脱敏房东信用）与签名 Webhook；<br>2. 在 `agent-server` 实现按需 `oauth_connect_card` + `legal_agent` 四维冲突审查 + 待签合同主动预警 | 手机端首次问租房问题弹出授权卡，授权后自动输出房东信用+房源+合同+聊天四维风险报告；新合同待签自动推送预警 |
+| **Phase 3：跨子 Agent 协同 + 实体 Wiki 自进化** | 1. 跑通 `TaskBlackboard` 与 DAG 拓扑波次协同（预约看房自动联动合同审查 + 12306 + 天气 + 路线）；<br>2. 上线夜间 `pa_entity_wiki` 整理、手机端记忆编辑页与负反馈策略自进化；<br>3. 上线无状态水平扩展（PG/Redis Checkpointer、Redis Pub/Sub、Lua 分布式锁与令牌桶限流）及 MCP 动态热插拔 | 多 Agent 共享个人实体档案生效，多 Worker 集群热同步 MCP 工具并对未定级工具强制 L3 HITL 审批，具备生产级扩展与 C 端体验 |
