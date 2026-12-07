@@ -1,6 +1,6 @@
-# Personal Agent Flutter App (`agent-app`)
+# Mireo Flutter App (`agent-app`)
 
-独立多子智能体手机端 App（Material 3 + SSE 流式对话 + 统一富交互卡片 + 实体 Wiki 记忆 + 主动提醒反馈闭环）。
+Mireo 独立多子智能体手机端 App（Material 3 + SSE 流式对话 + 统一富交互卡片 + 实体 Wiki 记忆 + 主动提醒反馈闭环）。
 
 ## 本地运行步骤
 
