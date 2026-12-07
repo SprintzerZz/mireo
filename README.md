@@ -1,30 +1,188 @@
 # Mireo
 
-> **Mireo**（*Memory + Relay*）— 基于 **LangGraph** 的 **Supervisor + Sub-Agent** 跨场景个人多智能体平台。
+> **Mireo**（*Memory + Relay*）— 独立多子智能体（Multi-Agent）个人助手端云平台，基于 **FastAPI + LangGraph + MCP 热插拔 + 四层实体记忆 + SentinelGate + Flutter** 构建，支持与 **anyujia（安寓家）** 等外部应用通过标准 OAuth 2.0 PKCE、只读 Open API、签名 Webhook 与双向 DeepLink 安全联动。
 
-- 完整架构设计文档：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- 独立后端服务：`agent-server/`（Python 3.12 + FastAPI + LangGraph + MCP + PostgreSQL/pgvector + Redis）
-- 独立移动端（Flutter）：`agent-app/`（Material 3 + SSE 流式对话 + 双向 WebSocket + 统一富卡片 + 提醒/记忆/连接，见 [agent-app/README.md](agent-app/README.md)）
-- 基础设施编排：`deploy/docker-compose.yml`
+---
 
-## 核心特性
+## 一、项目简介
 
-- **Supervisor + 可插拔 Sub-Agent 编排**：由 1 个 Supervisor 总控统一负责意图路由、槽位缺口推断与 DAG 分波并发调度，通过 `TaskBlackboard` 协同内置子 Agent（秘书助手 / 法律助手 / Android 手机长手）及用户自定义 Agent。
-- **L1 / L2 / L3 三层混合记忆**：结合短期滑动窗口与卡片槽位追问消解（L1）、带水位步长防抖的滚动增量摘要（L2）、以及基于 PG + `pgvector` 的实体化个人 Wiki 混合检索与夜间整理（L3），配合 `ContextBudgetPlanner` 精确控制 Token 预算。
-- **MCP 协议与安全审批护栏（Sentinel + HITL）**：支持 `stdio` / `streamable_http` / `sse` 接入 12306、天气等 MCP 服务，经 OAuth 2.0 联动外部租房系统（`box-im`）；按 `L0~L3` 权限分级，写操作与端侧操控须经审批卡片确认，全链路 `trace_id` 审计留痕。
-- **主动式交互与无状态横向扩展**：内置 `APScheduler` 定时巡检与每日简报推送，支持 PostgreSQL/Redis 外置 Checkpointer、Redis Pub/Sub 跨节点 WebSocket 广播、分布式锁与每用户令牌桶限流。
+**Mireo** 是一个面向真实个人生活与高频移动场景的**独立多智能体个人总管平台**。它采用 **「1 个 Supervisor 总控大脑 + N 个领域 Sub-Agent + 端侧手机长手」** 架构，打破传统单模型聊天框「工具幻觉高、跨场景失忆、写操作不安全、外部生态紧耦合」的瓶颈：
 
-## 快速启动
+- **统一私人总管（Supervisor）与专属子智能体空间**：
+  - **秘书助手（`secretary_agent`）**：接入 `12306-mcp`、天气 MCP（支持免 Key Open-Meteo 自动降级），覆盖高铁查票、12306 短信解析建行程、发车/看房/交租主动提醒；
+  - **法律顾问（`legal_agent`）**：经用户 OAuth 2.0 PKCE 授权连接 **anyujia（安寓家）**，交叉核验**房东脱敏信用 + 房源信息 + 电子/粘贴合同 + 房东租客私聊记录**四维证据，识别口头承诺与书面条款冲突、二房东与霸王条款风险；
+  - **手机长手（`device_hand_agent`）**：基于 Android 无障碍服务与双向 WebSocket RPC，支持只读看屏（L1 自动放行）与跨 App 点击/输入规划（L3 强制 Sentinel 审批）；
+  - **自定义专属 Agent**：用户可按模板或自定义 Prompt/能力组合创建独立智能体，并在独立聊天室内遵循最小权限与记忆命名空间隔离。
+- **独立双端 App 联动**：仓库包含 `agent-app`（Mireo 独立客户端）与 `anyujia-app`（anyujia 安寓家联动客户端），均基于 Flutter 构建，通过统一富交互卡片协议（`CardPayload`）和双向 DeepLink 无缝跳转。
 
-### 1. 启动基础设施（可选，默认开发模式支持本地 SQLite 零依赖启动）
+---
 
-```powershell
-cd deploy
-docker compose up -d postgres redis
+## 二、系统总体架构
+
+```mermaid
+flowchart TD
+    subgraph Client["移动端 App (Flutter / Android)"]
+        AgentApp["Mireo App\nSSE 流式对话 / 富交互卡片 / 记忆 Wiki / 授权中心"]
+        HandSvc["Android 端侧能力\n无障碍长手服务 / 通知栏无感捕获 / DeepLink"]
+        AnyujiaApp["anyujia（安寓家）App\nOAuth2 PKCE 授权页 / 房源合同 / 私聊"]
+    end
+
+    subgraph Gateway["API 网关与实时通信层 (FastAPI)"]
+        Auth["JWT 鉴权 + Redis Lua 用户级令牌桶限流"]
+        ChatSSE["REST + SSE 流式对话 (/api/v1/chat/stream)"]
+        WSHub["跨节点双向 WebSocket Hub (/ws/notifications)"]
+        Webhook["HMAC-SHA256 签名 Webhook + 原子幂等去重"]
+        MCPAdmin["MCP 热插拔控制面 (/api/v1/mcp/*)"]
+    end
+
+    subgraph Brain["多智能体编排与安全执行引擎 (LangGraph)"]
+        Sup["Supervisor 总控大脑\n意图路由 / 显式 Handoff 守卫 / 汇总"]
+        DAG["DAG 拓扑波次调度器\n槽位缺口自动建边 + Kahn 分层 + 上游门禁"]
+        Board["共享任务白板 (TaskBlackboard)"]
+        Sentinel["SentinelGate 安全网关\nL0~L3 权限分级 / 敏感词升级 / HITL 审批续执行"]
+        SubAgents["领域 Sub-Agents\n秘书 / 法律顾问 / 手机长手 / 自定义专属 Agent"]
+    end
+
+    subgraph Runtime["记忆、热插拔工具与水平扩展基础设施"]
+        Memory["四层个人记忆引擎 (L1~L4)\nEntity Wiki + BM25/pgvector RRF + 艾宾浩斯衰减"]
+        MCPPool["MCPClientManager 热插拔连接池\n每 Server 独立生命周期 + Schema 自动注入"]
+        RedisBus["Redis 集群协同\nWS/MCP 双通道 Pub/Sub + Lua CAS 分布式锁"]
+        DB["PostgreSQL 16 (pgvector) / SQLite\n业务表 / Checkpointer / 动态 MCP 配置与策略表"]
+    end
+
+    subgraph External["外部授权生态与 MCP 工具"]
+        AnyujiaAPI["anyujia 开放平台\nOAuth2 PKCE / 四维只读 Open API / Outbox Webhook"]
+        MCPServers["动态 MCP Servers\n12306-mcp / 天气 / 高德地图 / 第三方 HTTP·SSE·Stdio"]
+    end
+
+    AgentApp <--> ChatSSE
+    AgentApp <--> WSHub
+    HandSvc <--> WSHub
+    AgentApp <-->|"DeepLink OAuth2"| AnyujiaApp
+    AnyujiaAPI -. "签名 Webhook" .-> Webhook
+
+    ChatSSE --> Auth --> Sup
+    Sup --> DAG --> Board --> SubAgents
+    SubAgents --> Sentinel
+    SubAgents <--> Memory
+    SubAgents --> MCPPool
+    SubAgents --> AnyujiaAPI
+    MCPAdmin --> MCPPool
+    MCPPool <--> RedisBus
+    MCPPool --> MCPServers
+    WSHub <--> RedisBus
+    Sup <--> DB
+    Memory <--> DB
+    MCPPool <--> DB
 ```
 
-### 2. 初始化并启动 `agent-server`
+---
 
+## 三、核心技术方案
+
+### 3.1 多子 Agent 编排与 DAG 依赖感知波次调度
+- **双模式协同（并发 + 依赖波次）**：`Supervisor` 在 `plan_route` 阶段根据「显式槽位 / 个人 Wiki 记忆 / 上游实体指代」自动构建任务依赖图（`dag_scheduler.py`）：
+  - 独立子任务保持 Wave 0 并发执行（`asyncio.gather` + 信号量限流 + 每分支独立 `AsyncSession` 防 asyncpg 并发冲突）；
+  - 存在槽位缺口或上游依赖时（例如「查我待签合同并看那套房所在城市的明天高铁」）自动建立 `legal_agent -> secretary_agent` 依赖边，按 **Kahn 拓扑排序**逐波次执行，并内置 `DAGCycleError` 环路检测与上游门禁（`evaluate_dependency_gate`），上游未授权或超时时下游优雅降级。
+- **最小权限跨 Agent 显式 Handoff**：在专属子 Agent 聊天室内收到越权/跨领域请求时，严守能力与记忆命名空间边界，绝不静默越权调用，自动输出 `agent_handoff_card` 一键转交至目标专属 Agent 或总管续发。
+
+### 3.2 MCP 动态热插拔与安全兜底架构
+- **动态配置持久化**：将 MCP 配置从静态 `.env` 升级为数据库动态表 `pa_mcp_server_config`（连接 `headers`/`env` 均以 `AES-256-GCM` 密文落库）与工具权限策略表 `pa_mcp_tool_policy`，兼容启动期内置 `12306` / `weather` 种子配置与优雅降级。
+- **独立生命周期与多 Worker 热同步**：
+  - `MCPClientManager` 为每个 MCP Server 维护独立 `AsyncExitStack` 与 `asyncio.Lock`，支持运行时调用 `register_server` / `unload_server`：卸载单个服务零影响其他连接，HTTP/SSE 重载实现新旧会话原子热切换；
+  - 多 Worker 部署时通过 Redis Pub/Sub（`pa:mcp:config`）广播轻量变更通知与单调 `revision` 版本号，各节点收到事件后从共享数据库拉取最新密文配置并在本地解密热加载（避免密钥经 Pub/Sub 明文广播，并自动丢弃乱序陈旧事件）。
+- **JSON Schema 自动注入 + 未定级工具强制 L3 兜底**：
+  - 连接后自动解析 `list_tools()` 返回的 JSON Schema，转换为 Pydantic v2 `BaseModel`、OpenAI Function Schema 与 LangChain `StructuredTool` 注入目标 Sub-Agent（`SubAgentRegistry` 实时同步）；
+  - **安全底线**：任何新发现且尚未人工定级（`is_manually_graded=False`）的动态 MCP 工具，强制以 **L3** 级别进入 `SentinelGate` 触发 HITL 审批卡片；仅经管理员通过 `/api/v1/mcp/servers/{name}/tools/{tool}/policy` 显式定级为 `L0`/`L1` 且未触发高危关键词时才允许自动静默执行。
+
+### 3.3 四层个人记忆引擎（L1 ~ L4）与混合检索
+- **L1 工作记忆**：滑动窗口对话上下文、省略追问消解（`infer_followup_context`）与实时隐式偏好规则抽取（含否定词守卫与权威度防覆盖）。
+- **L2 情景摘要**：基于水位线步长的滚动会话摘要压缩（`compact_conversation_if_needed`），避免长对话上下文无限膨胀。
+- **L3 实体化个人 Wiki（`pa_entity_wiki`）**：按 `user_profile` / `rental_case` / `travel_profile` / `user_note` 维护透明可编辑的结构化 Markdown + JSON 档案；支持 **BM25 + 向量（pgvector HNSW / 二值量化 BQ）+ RRF 融合 + 艾宾浩斯遗忘衰减 + Adaptive TopK + 动态 Token 预算分配**，并通过 `pa_user_wiki_meta` 单调版本实现 O(1) 缓存新鲜度校验与命名空间隔离。
+- **L4 夜间离线归并**：每日低谷期增量整理新消息与用户提醒反馈，冲突覆盖旧事实并动态微调个人提醒策略参数。
+
+### 3.4 SentinelGate 权限分级、HITL 闭环与隐私零信任
+- **L0 ~ L3 四级门禁与全链路审计（`pa_sentinel_audit`）**：
+  - `L0` 公共只读 / `L1` 私有只读：校验授权后自动放行并记审计日志；
+  - `L2` 本地写入 / `L3` 外部写操作、手机操控、未定级动态 MCP 工具：拦截生成 `pa_approval_request` 与 `approval_action_card`，用户点击「确认」后由 `/api/v1/approvals/{id}/decide` 自动恢复执行（支持手机长手 RPC 与动态 MCP 工具调用）并追加审计记录；
+  - 敏感金融/删除词（含混淆字符归一化检测）自动升级为 `L3 CRITICAL`，显式高危禁令直接 `DENY`。
+- **多租户防越权与 PII 保护**：所有 `user_id` 严格经 LangGraph `RunnableConfig` 注入，绝不由 LLM 传参；入模前自动掩码手机号、身份证号、银行卡号；`anyujia` OAuth 令牌与 MCP 密钥统一 `AES-256-GCM` 加密托管。
+
+### 3.5 `anyujia` 租房四维法律审查与跨房源证据隔离
+- 通过 OAuth 2.0（Authorization Code + PKCE）获取细粒度只读 Scope，单次拉取**房东脱敏信用 + 房源信息 + 电子合同 + 双方私聊记录**四维证据包；
+- 针对「1 房东 → N 房源」复杂聊天场景，实现三级证据归因（`ref_house_id` > 房源卡片锚点 24h 静音重置 > 时间窗分段），未锚定疑似跨房源承诺自动降级为 `MEDIUM` 待核实并弹出人工确认卡，用户核实结论回写 `Entity Wiki` 永久消除误报；
+- 消费 `anyujia` HMAC-SHA256 签名 Webhook（`CONTRACT_PENDING_SIGN` / `CONTRACT_SIGNED` / `APPOINTMENT_CONFIRMED`），通过原子幂等表防并发重复推送，触发签约前静默初审与主动预警。
+
+### 3.6 无状态多节点水平扩展
+- **外部化状态 Checkpointer**：支持 `auto` 自动路由（PostgreSQL → `SQLAlchemyCheckpointSaver`；Redis → `RedisCheckpointSaver` 带 TTL；本地零依赖降级 → `BoundedMemorySaver(512)` LRU 防 OOM）。
+- **跨节点实时通道与调度防重**：WebSocket 主动推送与 Android 长手 RPC 通过 Redis Pub/Sub 透明跨节点转发；APScheduler 定时巡检与夜间任务采用 `SET NX PX` + **Lua CAS Fencing Token** 分布式锁防止多实例重复执行；对话接口内置 Redis Lua 原子用户级令牌桶限流（超限返回 HTTP `429` + `Retry-After`）。
+
+---
+
+## 四、技术选型总览
+
+| 分层 | 核心技术栈 | 职责说明 |
+| :--- | :--- | :--- |
+| **Agent 后端框架** | Python 3.12+ / FastAPI / Pydantic v2 / Uvicorn | 异步 REST、SSE 流式对话、双向 WebSocket 与强类型卡片契约 |
+| **多智能体编排** | LangGraph / LangChain Core & OpenAI 兼容层 | Supervisor 状态图、DAG 波次调度、Checkpointer 与多级模型路由 |
+| **动态工具生态** | MCP (Model Context Protocol: HTTP / SSE / Stdio) | 热插拔工具连接池、JSON Schema 自动转换与 L3 HITL 安全兜底 |
+| **数据存储与检索** | PostgreSQL 16 (`pgvector`) / SQLite (`aiosqlite`) / SQLAlchemy 2.0 | 业务数据、Entity Wiki 语义检索、Checkpointer 与动态 MCP 配置表 |
+| **缓存与集群协同** | Redis 7 / APScheduler | 跨节点 WS & MCP Pub/Sub、Lua 分布式锁、原子令牌桶限流 |
+| **移动端客户端** | Flutter (Dart 3) / Android Accessibility & NotificationListener | `agent-app` 个人助手客户端与 `anyujia-app` 联动客户端 |
+| **外部联动生态** | `anyujia`（安寓家）开放平台 | OAuth 2.0 PKCE、四维只读 Open API、Outbox 签名 Webhook、DeepLink |
+
+---
+
+## 五、技术路线图（Roadmap）
+
+| 阶段 | 里程碑主题 | 核心交付内容 | 状态 |
+| :--- | :--- | :--- | :---: |
+| **Phase 1** | **独立底座与秘书 MVP** | FastAPI + LangGraph 总控底座、秘书 Sub-Agent（12306 / 天气 / 短信解析建行程）、主动提醒防打扰引擎、`agent-app` Flutter 端 SSE 对话与富卡片 | 已完成 |
+| **Phase 2** | **`anyujia` 联动与法律风控** | `anyujia` OAuth 2.0 PKCE 授权与自动刷新、四维只读证据包与《民法典》规则冲突比对、1 房东 N 房源证据隔离与人工核实闭环、HMAC 签名 Webhook 预警 | 已完成 |
+| **Phase 3** | **四层记忆、长手与安全护栏** | L1~L4 实体 Wiki 记忆 + Hybrid 混合检索 + 动态 Token 预算、自定义专属 Agent 中心、跨 Agent 显式 Handoff 卡、`SentinelGate` L0~L3 门禁与 Android 双向长手 RPC | 已完成 |
+| **Phase 4** | **集群扩展、DAG 与 MCP 热插拔** | PG/Redis 外部化 Checkpointer、Redis Pub/Sub 跨节点总线与 Lua 分布式锁/令牌桶、DAG 依赖感知波次调度、DB 动态 MCP 热插拔 + 集群同步 + 未定级 L3 兜底 | 已完成 |
+| **Phase 5** | **多模态与生态开放演进** | 拍照合同 OCR / 微信聊天截图多模态取证、Langfuse / OpenTelemetry 生产级全链路可观测、自动化回归评测看板与更多生活/效率 MCP 插件市场 | 规划中 |
+
+---
+
+## 六、仓库目录结构
+
+```text
+mireo/
+├── docs/
+│   └── ARCHITECTURE.md          # 完整系统架构设计文档
+├── deploy/
+│   ├── docker-compose.yml       # PostgreSQL(pgvector) + Redis 编排
+│   └── init/001_schema.sql      # PostgreSQL 初始化 DDL（含动态 MCP 配置表）
+├── agent-server/                # Python 多智能体后端服务
+│   ├── app/
+│   │   ├── api/                 # auth / chat / agents / approvals / connectors / mcp / wiki / health
+│   │   ├── connectors/          # boxim_client(anyujia) / mcp_manager(热插拔) / mcp_tools(Schema+门禁) / sms_parser
+│   │   ├── graph/               # supervisor / dag_scheduler / registry / checkpointer / sub-agents
+│   │   ├── infra/               # redis_cluster (双通道 Pub/Sub + Lua CAS 分布式锁)
+│   │   ├── memory/              # 四层记忆引擎、Hybrid 检索、Token 预算、夜间归并
+│   │   ├── proactive/           # 主动提醒调度、Android 通知捕获、双向 DeviceHandHub
+│   │   └── security/            # SentinelGate、JWT、AES-256-GCM 加密、PII 脱敏、令牌桶限流
+│   ├── evals/                   # 离线评测与性能基准脚本
+│   └── tests/                   # 端到端与模块自动化测试套件
+├── agent-app/                   # Mireo 独立 Flutter 客户端（含 Android 长手原生桥接）
+└── anyujia-app/                 # anyujia（安寓家）Flutter 联动客户端
+```
+
+---
+
+## 七、快速启动与安装
+
+### 1. 安装 Android 客户端（APK）
+直接前往本仓库右侧 **[Releases](../../releases)** 下载预编译好的 Android 安装包：
+- `personal-agent-v0.4.0-android.apk`：Mireo 个人智能体 App
+- `anyujia-v0.4.0-android.apk`：anyujia（安寓家）租房联动 App
+
+> 两个客户端均支持在登录页 / 连接页运行时修改后端服务端地址，方便连接局域网或云服务器。
+
+### 2. 启动后端 `agent-server`
+
+#### 方式 A：本地零依赖开发模式（默认 SQLite + 内存 Checkpointer）
 ```powershell
 cd agent-server
 copy .env.example .env
@@ -32,19 +190,46 @@ uv sync
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
-访问交互式 API 文档：`http://localhost:8000/docs`  
-健康检查：`http://localhost:8000/health`
-
-### 3. 开启 12306 MCP 与大模型增强
-
-编辑 `agent-server/.env`：
-- 配置 `LLM_API_KEY`（如阿里云 DashScope Key）与 `LLM_BASE_URL`；
-- 设置 `MCP_12306_ENABLED=true`（需本机可用 `npx -y 12306-mcp`，或通过 `MCP_12306_TRANSPORT=streamable_http` 连接远程 MCP 服务）；
-- 天气默认支持 `MCP_WEATHER_ENABLED=true` 接入自定义天气 MCP，或自动降级至免 Key 的 Open-Meteo 预报接口。
-
-### 4. 运行自动化测试
-
+#### 方式 B：完整生产依赖（PostgreSQL + pgvector + Redis 集群协同）
+```powershell
+cd deploy
+docker compose up -d postgres redis
+```
+编辑 `agent-server/.env` 配置 `DATABASE_URL`、`REDIS_ENABLED=true`、`LLM_API_KEY`（兼容 DashScope / OpenAI / DeepSeek），然后启动：
 ```powershell
 cd agent-server
+uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+- 交互式 API 文档：`http://localhost:8000/docs`
+- 运行健康与集群状态观测：`http://localhost:8000/health`
+
+### 3. 动态热接入 MCP 工具（无需重启）
+登录获取 JWT 后，直接调用 MCP 热插拔接口注册远程 HTTP/SSE MCP Server（所有新发现工具自动按 L3 强制审批兜底，人工定级后即时生效并广播至所有 Worker）：
+```bash
+# 动态注册 MCP Server
+POST /api/v1/mcp/servers
+
+# 查看已发现工具、JSON Schema 与有效风险等级
+GET  /api/v1/mcp/tools?include_openai_schema=true
+
+# 人工定级单个工具为 L0/L1/L2/L3（实时全集群同步）
+PATCH /api/v1/mcp/servers/{server_name}/tools/{tool_name}/policy
+
+# 热卸载 MCP Server（隔离清理，不影响其他连接）
+DELETE /api/v1/mcp/servers/{server_name}
+```
+
+### 4. 从源码运行 Flutter 客户端
+详见 [agent-app/README.md](agent-app/README.md)：
+```powershell
+cd agent-app
+flutter pub get
+flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000
+```
+
+### 5. 运行自动化测试与代码检查
+```powershell
+cd agent-server
+uv run ruff check app tests
 uv run pytest -v
 ```
