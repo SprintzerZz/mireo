@@ -15,6 +15,7 @@ from app.api import (
     connectors,
     device_hand,
     health,
+    local_llm,
     reminders,
     trips,
     wiki,
@@ -140,6 +141,7 @@ def create_app(
     app.include_router(connectors.router)
     app.include_router(agents.router)
     app.include_router(mcp_api.router)
+    app.include_router(local_llm.router)
 
     @app.websocket("/ws/notifications")
     async def ws_notifications(

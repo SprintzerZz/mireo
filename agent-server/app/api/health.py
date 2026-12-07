@@ -19,6 +19,14 @@ async def health(request: Request):
         "status": "ok",
         "env": settings.app_env,
         "llm_enabled": settings.llm_enabled,
+        "llm": {
+            "provider": settings.llm_provider,
+            "is_local": settings.is_local_llm,
+            "model": (
+                settings.local_llm_model if settings.is_local_llm else settings.llm_primary_model
+            ),
+            "air_gap_loopback_only": not settings.local_llm_allow_non_loopback,
+        },
         "scaling": {
             "node_id": cluster.node_id if cluster is not None else "local",
             "database_dialect": engine.dialect.name,

@@ -1,0 +1,21 @@
+name: mireo_offline_app
+description: Mireo (Local Offline Edition) — pure air-gapped on-device multi-agent AI client with Tarkh/llama.cpp loopback & Android native GGUF bridge.
+publish_to: "none"
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.2
+  shared_preferences: ^2.3.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

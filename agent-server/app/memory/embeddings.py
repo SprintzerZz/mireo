@@ -143,7 +143,7 @@ class EmbeddingService:
             return cached
         self.cache_misses += 1
 
-        url = self._settings.llm_base_url.rstrip("/") + "/embeddings"
+        url = self._settings.effective_llm_base_url.rstrip("/") + "/embeddings"
         payload: dict = {
             "model": self._settings.embedding_model,
             "input": cleaned,
@@ -154,7 +154,7 @@ class EmbeddingService:
             resp = await self._http.post(
                 url,
                 headers={
-                    "Authorization": f"Bearer {self._settings.llm_api_key}",
+                    "Authorization": f"Bearer {self._settings.effective_llm_api_key}",
                     "Content-Type": "application/json",
                 },
                 json=payload,
