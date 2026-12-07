@@ -81,6 +81,7 @@ class AndroidLocalLlmBridge {
   Future<Map<String, dynamic>> startLocalRuntime({
     required String modelPath,
     String? dflash2Path,
+    String? mmprojPath,
     int port = 18099,
     int threads = 6,
     bool repackInplace = false,
@@ -97,6 +98,8 @@ class AndroidLocalLlmBridge {
         'model_path': modelPath,
         if (dflash2Path != null && dflash2Path.isNotEmpty)
           'dflash2_path': dflash2Path,
+        if (mmprojPath != null && mmprojPath.isNotEmpty)
+          'mmproj_path': mmprojPath,
         'port': port,
         'threads': threads,
         'repack_inplace': repackInplace,

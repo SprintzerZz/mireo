@@ -22,18 +22,17 @@ def test_loopback_guard_and_keyless_local_chat_model():
     assert is_loopback_url("http://user:pass@127.0.0.1:18099/v1") is False
     assert is_loopback_url("file:///etc/passwd") is False
 
-    # Keyless local_tarkh enables LLM without cloud API key
+    # Keyless local_tarkh enables LLM without cloud API key (defaults to 256E-Q2-PV)
     local_settings = Settings(
         llm_provider="local_tarkh",
         llm_api_key="",
         local_llm_base_url="http://127.0.0.1:18099/v1",
-        local_llm_model="Qwen4-35B-A3B-Tarkh-Mobile-96E-Turbo-Q4Core-Q2-PV",
     )
     assert local_settings.is_local_llm is True
     assert local_settings.llm_enabled is True
     model = get_chat_model(local_settings)
     assert model is not None
-    assert model.model_name == "Qwen4-35B-A3B-Tarkh-Mobile-96E-Turbo-Q4Core-Q2-PV"
+    assert model.model_name == "Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV"
 
     # Non-loopback URL is blocked by default air-gap guard
     unsafe_settings = Settings(
@@ -49,7 +48,9 @@ def test_recommend_mobile_profile_tiers():
     rec_16 = recommend_mobile_profile(total_ram_gb=16.0, available_storage_gb=40.0, has_i8mm=True)
     assert rec_16["tier_grade"] == "flagship_16gb"
     assert rec_16["can_run_qwen4_35b"] is True
+    assert rec_16["can_run_256e_q2_pv"] is True
     assert "256E" in rec_16["recommended_profile"]["filename"]
+    assert rec_16["default_target_model"]["filename"] == "Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf"
 
     rec_12 = recommend_mobile_profile(total_ram_gb=12.0, available_storage_gb=25.0, has_i8mm=True)
     assert rec_12["tier_grade"] == "flagship_12gb"
@@ -83,7 +84,7 @@ async def test_local_llm_api_endpoints_and_runtime_switch(tmp_path: Path):
                 json={
                     "object": "list",
                     "data": [
-                        {"id": "Qwen4-35B-A3B-Tarkh-Mobile-96E-Turbo-Q4Core-Q2-PV"},
+                        {"id": "Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV"},
                     ],
                 },
             )
@@ -106,6 +107,8 @@ async def test_local_llm_api_endpoints_and_runtime_switch(tmp_path: Path):
             assert prof_resp.status_code == 200
             prof_data = prof_resp.json()
             assert prof_data["base_model"] == "Qwen/Qwen4-35B-A3B"
+            assert prof_data["default_model_id"] == "Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV"
+            assert prof_data["default_filename"] == "Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf"
             assert len(prof_data["profiles"]) == 4
 
             rec_resp = await client.post(
@@ -137,7 +140,7 @@ async def test_local_llm_api_endpoints_and_runtime_switch(tmp_path: Path):
             probe_data = probe_resp.json()
             assert probe_data["reachable"] is True
             assert probe_data["air_gap_loopback"] is True
-            assert probe_data["models"] == ["Qwen4-35B-A3B-Tarkh-Mobile-96E-Turbo-Q4Core-Q2-PV"]
+            assert probe_data["models"] == ["Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV"]
             assert probe_data["smoke_reply"] == "OK"
             assert probe_data["smoke_tok_per_sec"] is not None
 
@@ -156,7 +159,7 @@ async def test_local_llm_api_endpoints_and_runtime_switch(tmp_path: Path):
                 json={
                     "provider": "local_tarkh",
                     "local_base_url": "http://127.0.0.1:18099",
-                    "local_model": "Qwen4-35B-A3B-Tarkh-Mobile-128E-Turbo-Q4Core-Q2-PV",
+                    "local_model": "Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV",
                 },
             )
             assert sw_resp.status_code == 200

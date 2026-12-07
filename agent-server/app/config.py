@@ -54,9 +54,9 @@ class Settings(BaseSettings):
     llm_fast_model: str = "qwen-turbo"
     llm_timeout_seconds: float = 30.0
 
-    # On-Device / Local Offline LLM (Tarkh quanta_core USB-C / loopback OpenAI-compatible server)
+    # On-Device / Local Offline LLM (Tarkh quanta_core USB-C / loopback OpenAI-compatible server, default 256E-Q2-PV)
     local_llm_base_url: str = "http://127.0.0.1:18099/v1"
-    local_llm_model: str = "Qwen4-35B-A3B-Tarkh-Mobile-96E-Turbo-Q4Core-Q2-PV"
+    local_llm_model: str = "Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV"
     local_llm_api_key: str = "tarkh-local"
     local_llm_timeout_seconds: float = 90.0
     local_llm_allow_non_loopback: bool = False

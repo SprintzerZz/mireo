@@ -229,8 +229,8 @@ flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000
 ```
 
 ### 5. 手机纯离线本地版（`mireo-offline-app`）与后端本地 Tarkh/USB-C 推理接口
-- **独立离线 App（`mireo-offline-app/`）**：包名 `com.mireo.offline`，可与在线版 `agent-app` 同机共存，零云端登录即可运行，内置 `AirGapGuard` 回环隔离、Android 原生硬件 `RAM/i8mm` 体检与 GGUF 扫描桥接、`TarkhLoopbackEngine`（默认 `127.0.0.1:18099/v1`）、本机 BM25 记忆 Wiki、离线 12306 短信解析与租房合同初审。详见 [mireo-offline-app/README.md](mireo-offline-app/README.md)。
-- **后端免 Key 接入手机 Tarkh USB-C / 本地推理**：在 `agent-server/.env` 中设置 `LLM_PROVIDER=local_tarkh` 与 `LOCAL_LLM_BASE_URL=http://127.0.0.1:18099/v1`，或通过接口热切换与探测：
+- **独立离线 App（`mireo-offline-app/`）**：包名 `com.mireo.offline`，可与在线版 `agent-app` 同机共存，零云端登录即可运行，**默认接入零剪枝满血权重 `Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf`（256/256 专家，活跃内存 10.90 GiB + 闪存 Q4_0 PLE 10.73 GiB）**，内置 `AirGapGuard` 回环隔离、Android 原生 `256E-Q2-PV` 体检与 GGUF/DFlash2/mmproj 自动绑定桥接、`TarkhLoopbackEngine`（默认 `127.0.0.1:18099/v1`）、本机 BM25 记忆 Wiki、离线 12306 短信解析与租房合同初审。详见 [mireo-offline-app/README.md](mireo-offline-app/README.md)。
+- **后端免 Key 接入手机 Tarkh USB-C / 本地推理**：在 `agent-server/.env` 中设置 `LLM_PROVIDER=local_tarkh` 与 `LOCAL_LLM_BASE_URL=http://127.0.0.1:18099/v1`（默认模型 `Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV`），或通过接口热切换与探测：
   - `GET /api/v1/local-llm/profiles`：查询 Qwen4-35B-A3B Tarkh 移动端量化档位矩阵
   - `POST /api/v1/local-llm/recommend`：按手机内存/存储/ABI/`i8mm` 推荐最稳档位
   - `GET /api/v1/local-llm/status` / `POST /api/v1/local-llm/probe` / `PUT /api/v1/local-llm/runtime`：查看状态、探测回环服务并热切换推理后端（默认强制回环防数据外泄）

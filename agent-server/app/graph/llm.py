@@ -183,12 +183,22 @@ def recommend_mobile_profile(
             f"--model {recommended.filename} "
             f"--dflash2 {recommended.recommended_dflash2_pack} "
             "--draft-tap block-input --spec-k 4 --draft-conf 0.45 "
+            "--df2-vocab 32768 --lookup-max-t 24 --hot-head-tau 2.5 "
             "--kv-k8v4 --no-prefault --no-pack-dense --threads 6"
         )
+
+    target_256e = LOCAL_MOBILE_MODEL_PROFILES[0]
+    can_run_256e = (
+        total_ram_gb >= 15.0
+        and available_storage_gb >= 23.0
+        and ("arm64" in abi.lower() or "aarch64" in abi.lower())
+    )
 
     return {
         "tier_grade": tier_grade,
         "can_run_qwen4_35b": tier_grade in ("flagship_16gb", "flagship_12gb"),
+        "can_run_256e_q2_pv": can_run_256e,
+        "default_target_model": target_256e.to_dict(),
         "recommended_profile": recommended.to_dict() if recommended else None,
         "recommended_addon": LOCAL_MOBILE_ADDONS[0] if recommended else None,
         "warnings": warnings,

@@ -184,7 +184,7 @@ class OfflineHubScreen extends StatelessWidget {
           children: [
             Text('Mireo 本地离线版'),
             Text(
-              '零云端 · 数据永不出机',
+              '零云端 · 默认接入 Qwen4-35B 256E-Q2-PV',
               style: TextStyle(fontSize: 12, fontWeight: FontWeight.w400),
             ),
           ],
@@ -250,7 +250,7 @@ class OfflineHubScreen extends StatelessWidget {
                         Text(
                           isConnected
                               ? '${health!.endpoint} · 延迟 ${health.latencyMs}ms · 回环隔离'
-                              : '点击前往「端侧模型」检测设备 RAM/i8mm 或连接 127.0.0.1:18099',
+                              : '点击前往「端侧模型」完成 256E-Q2-PV 权重体检与 127.0.0.1:18099 接入',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -316,7 +316,7 @@ class OfflineHubScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  '支持飞行模式运行：本地检索个人 Wiki、解析 12306 短信、初审租房霸王条款，接入 Tarkh Qwen4-35B 后可进行全离线流式推理。',
+                  '支持飞行模式运行：本地检索个人 Wiki、解析 12306 短信、初审租房霸王条款，默认接入零剪枝满血 Qwen4-35B-A3B 256E-Q2-PV（256/256 专家）全离线流式推理。',
                   style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: Colors.white.withAlpha(230),
                         height: 1.5,

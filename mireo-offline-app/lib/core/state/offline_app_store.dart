@@ -54,6 +54,13 @@ class OfflineAppStore extends ChangeNotifier {
   HardwareRecommendation get hardwareRecommendation =>
       TarkhMobileCatalog.recommend(hardware);
 
+  Model256EReadiness get model256EReadiness =>
+      TarkhMobileCatalog.assess256EReadiness(
+        hardware,
+        scannedModels,
+        threads: engineConfig.threads,
+      );
+
   List<OfflineWikiPage> get wikiPages => wikiStore.pages;
 
   List<OfflineChatMessage> messagesFor(String agentKey) =>
@@ -233,10 +240,54 @@ class OfflineAppStore extends ChangeNotifier {
       hardware = await bridge.getHardwareProfile();
       nativeRuntimeStatus = await bridge.getRuntimeStatus();
       scannedModels = await bridge.scanLocalModels();
+      await _autoBind256EBundleIfDetected();
     } finally {
       isScanningModels = false;
       notifyListeners();
     }
+  }
+
+  Future<void> _autoBind256EBundleIfDetected() async {
+    final readiness = model256EReadiness;
+    var next = engineConfig;
+    var changed = false;
+
+    if (readiness.detected256EFile != null &&
+        next.localModelPath != readiness.detected256EFile!.path) {
+      next = next.copyWith(
+        modelId: TarkhMobileCatalog.primaryModelId,
+        localModelPath: readiness.detected256EFile!.path,
+      );
+      changed = true;
+    }
+    if (readiness.detectedDflash2File != null && next.dflash2PackPath.isEmpty) {
+      next = next.copyWith(dflash2PackPath: readiness.detectedDflash2File!.path);
+      changed = true;
+    }
+    if (readiness.detectedMmprojFile != null && next.mmprojPath.isEmpty) {
+      next = next.copyWith(mmprojPath: readiness.detectedMmprojFile!.path);
+      changed = true;
+    }
+    if (changed) {
+      engineConfig = next;
+      _loopbackEngine.updateConfig(engineConfig);
+      await _persistConfig();
+    }
+  }
+
+  Future<void> bind256EPreset() async {
+    final readiness = model256EReadiness;
+    engineConfig = engineConfig.copyWith(
+      modelId: TarkhMobileCatalog.primaryModelId,
+      localModelPath: readiness.detected256EFile?.path ??
+          LocalEngineConfig.default256EModelPath,
+      dflash2PackPath: readiness.detectedDflash2File?.path ??
+          engineConfig.dflash2PackPath,
+      mmprojPath: readiness.detectedMmprojFile?.path ?? engineConfig.mmprojPath,
+    );
+    _loopbackEngine.updateConfig(engineConfig);
+    await _persistConfig();
+    notifyListeners();
   }
 
   Future<void> refreshNativeRuntimeStatus() async {
@@ -251,7 +302,11 @@ class OfflineAppStore extends ChangeNotifier {
       final health = await activeEngine.probeHealth();
       lastHealth = health;
       if (health.reachable && health.models.isNotEmpty) {
-        engineConfig = engineConfig.copyWith(modelId: health.models.first);
+        final preferred256E = health.models.firstWhere(
+          (m) => m.toLowerCase().contains('256e-q2-pv'),
+          orElse: () => health.models.first,
+        );
+        engineConfig = engineConfig.copyWith(modelId: preferred256E);
         _loopbackEngine.updateConfig(engineConfig);
         await _persistConfig();
       }
@@ -279,6 +334,7 @@ class OfflineAppStore extends ChangeNotifier {
     final res = await bridge.startLocalRuntime(
       modelPath: engineConfig.localModelPath,
       dflash2Path: engineConfig.dflash2PackPath,
+      mmprojPath: engineConfig.mmprojPath,
       threads: engineConfig.threads,
       repackInplace: repackInplace,
     );

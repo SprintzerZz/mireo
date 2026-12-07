@@ -42,12 +42,20 @@ extension OfflineEngineModeX on OfflineEngineMode {
 }
 
 class LocalEngineConfig {
+  static const String default256EModelId =
+      'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV';
+  static const String default256EModelPath =
+      '/storage/emulated/0/Tarkh/models/Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf';
+  static const String defaultDflash2Path =
+      '/storage/emulated/0/Tarkh/models/qwen4-dflash2-q4.pack';
+
   const LocalEngineConfig({
     this.mode = OfflineEngineMode.tarkhLoopbackHttp,
     this.loopbackBaseUrl = 'http://127.0.0.1:18099/v1',
-    this.modelId = 'Qwen4-35B-A3B-Tarkh-Mobile-96E-Turbo-Q4Core-Q2-PV',
-    this.localModelPath = '',
+    this.modelId = default256EModelId,
+    this.localModelPath = default256EModelPath,
     this.dflash2PackPath = '',
+    this.mmprojPath = '',
     this.threads = 6,
     this.maxTokens = 1024,
     this.temperature = 0.25,
@@ -61,6 +69,7 @@ class LocalEngineConfig {
   final String modelId;
   final String localModelPath;
   final String dflash2PackPath;
+  final String mmprojPath;
   final int threads;
   final int maxTokens;
   final double temperature;
@@ -68,12 +77,17 @@ class LocalEngineConfig {
   final bool maskPiiBeforePrompt;
   final bool autoFallbackToRules;
 
+  bool get isUsing256E =>
+      modelId.toLowerCase().contains('256e-q2-pv') ||
+      localModelPath.toLowerCase().contains('256e-q2-pv');
+
   LocalEngineConfig copyWith({
     OfflineEngineMode? mode,
     String? loopbackBaseUrl,
     String? modelId,
     String? localModelPath,
     String? dflash2PackPath,
+    String? mmprojPath,
     int? threads,
     int? maxTokens,
     double? temperature,
@@ -87,6 +101,7 @@ class LocalEngineConfig {
       modelId: modelId ?? this.modelId,
       localModelPath: localModelPath ?? this.localModelPath,
       dflash2PackPath: dflash2PackPath ?? this.dflash2PackPath,
+      mmprojPath: mmprojPath ?? this.mmprojPath,
       threads: threads ?? this.threads,
       maxTokens: maxTokens ?? this.maxTokens,
       temperature: temperature ?? this.temperature,
@@ -102,6 +117,7 @@ class LocalEngineConfig {
         'model_id': modelId,
         'local_model_path': localModelPath,
         'dflash2_pack_path': dflash2PackPath,
+        'mmproj_path': mmprojPath,
         'threads': threads,
         'max_tokens': maxTokens,
         'temperature': temperature,
@@ -115,10 +131,11 @@ class LocalEngineConfig {
       mode: OfflineEngineModeX.fromId(json['mode']?.toString()),
       loopbackBaseUrl:
           json['loopback_base_url']?.toString() ?? 'http://127.0.0.1:18099/v1',
-      modelId: json['model_id']?.toString() ??
-          'Qwen4-35B-A3B-Tarkh-Mobile-96E-Turbo-Q4Core-Q2-PV',
-      localModelPath: json['local_model_path']?.toString() ?? '',
+      modelId: json['model_id']?.toString() ?? default256EModelId,
+      localModelPath:
+          json['local_model_path']?.toString() ?? default256EModelPath,
       dflash2PackPath: json['dflash2_pack_path']?.toString() ?? '',
+      mmprojPath: json['mmproj_path']?.toString() ?? '',
       threads: (json['threads'] as num?)?.toInt() ?? 6,
       maxTokens: (json['max_tokens'] as num?)?.toInt() ?? 1024,
       temperature: (json['temperature'] as num?)?.toDouble() ?? 0.25,
@@ -236,6 +253,7 @@ class LocalModelFile {
     required this.sizeBytes,
     required this.role,
     required this.ggufMagicValid,
+    this.isTarget256E = false,
     this.lastModifiedMs = 0,
   });
 
@@ -244,6 +262,7 @@ class LocalModelFile {
   final int sizeBytes;
   final String role; // base_model | dflash2_pack | vision_mmproj | mtp_draft
   final bool ggufMagicValid;
+  final bool isTarget256E;
   final int lastModifiedMs;
 
   double get sizeGiB => sizeBytes / (1024 * 1024 * 1024);
@@ -263,17 +282,20 @@ class LocalModelFile {
       case 'mtp_draft':
         return 'MTP 草稿头';
       default:
-        return 'GGUF 主模型';
+        return isTarget256E ? '256E-Q2-PV 主模型（默认接入）' : 'GGUF 主模型';
     }
   }
 
   factory LocalModelFile.fromMap(Map<String, dynamic> map) {
+    final name = map['name']?.toString() ?? '';
     return LocalModelFile(
-      name: map['name']?.toString() ?? '',
+      name: name,
       path: map['path']?.toString() ?? '',
       sizeBytes: (map['size_bytes'] as num?)?.toInt() ?? 0,
       role: map['role']?.toString() ?? 'base_model',
       ggufMagicValid: map['gguf_magic_valid'] == true,
+      isTarget256E: map['is_target_256e'] == true ||
+          name.toLowerCase().contains('256e-q2-pv'),
       lastModifiedMs: (map['last_modified_ms'] as num?)?.toInt() ?? 0,
     );
   }

@@ -155,9 +155,11 @@ async def _probe_openai_endpoint(
 
 @router.get("/profiles")
 async def list_mobile_profiles():
-    """Return verified Qwen4-35B-A3B Tarkh-Mobile quantization profiles and add-ons."""
+    """Return verified Qwen4-35B-A3B Tarkh-Mobile quantization profiles and add-ons (default 256E-Q2-PV)."""
     return {
         "base_model": "Qwen/Qwen4-35B-A3B",
+        "default_model_id": "Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV",
+        "default_filename": "Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf",
         "runtime": "Tarkh v1.1.0 (quanta_core ARM64/Vulkan) / llama.cpp",
         "default_loopback_url": "http://127.0.0.1:18099/v1",
         "profiles": [p.to_dict() for p in LOCAL_MOBILE_MODEL_PROFILES],

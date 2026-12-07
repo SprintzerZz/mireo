@@ -25,19 +25,19 @@ class _FakeAndroidLocalLlmBridge extends AndroidLocalLlmBridge {
   Future<DeviceHardwareProfile> getHardwareProfile() async {
     return const DeviceHardwareProfile(
       platform: 'android',
-      manufacturer: 'Samsung',
-      deviceModel: 'SM-S928B',
-      sdkInt: 34,
+      manufacturer: 'OnePlus',
+      deviceModel: 'Flagship16',
+      sdkInt: 35,
       abi: 'arm64-v8a',
       cpuCores: 8,
       hasI8mm: true,
       hasDotProd: true,
       hasFp16: true,
-      totalRamGb: 12.0,
-      availableRamGb: 7.4,
+      totalRamGb: 16.0,
+      availableRamGb: 12.1,
       lowMemory: false,
-      availableStorageGb: 46.5,
-      totalStorageGb: 256.0,
+      availableStorageGb: 84.5,
+      totalStorageGb: 512.0,
       runtimeBinaryInstalled: false,
     );
   }
@@ -48,11 +48,12 @@ class _FakeAndroidLocalLlmBridge extends AndroidLocalLlmBridge {
   }) async {
     return const [
       LocalModelFile(
-        name: 'Qwen4-35B-A3B-Tarkh-Mobile-128E-Turbo-Q4Core-Q2-PV.gguf',
+        name: 'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf',
         path:
-            '/storage/emulated/0/Tarkh/models/Qwen4-35B-A3B-Tarkh-Mobile-128E-Turbo-Q4Core-Q2-PV.gguf',
-        sizeBytes: 11982958592,
+            '/storage/emulated/0/Tarkh/models/Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf',
+        sizeBytes: 23225036800,
         role: 'base_model',
+        isTarget256E: true,
         ggufMagicValid: true,
       ),
       LocalModelFile(
@@ -60,6 +61,13 @@ class _FakeAndroidLocalLlmBridge extends AndroidLocalLlmBridge {
         path: '/storage/emulated/0/Tarkh/models/qwen4-dflash2-q4.pack',
         sizeBytes: 222298112,
         role: 'dflash2_pack',
+        ggufMagicValid: true,
+      ),
+      LocalModelFile(
+        name: 'mmproj-Qwen4-35B-A3B-Q8_0.gguf',
+        path: '/storage/emulated/0/Tarkh/models/mmproj-Qwen4-35B-A3B-Q8_0.gguf',
+        sizeBytes: 614200000,
+        role: 'vision_mmproj',
         ggufMagicValid: true,
       ),
     ];
@@ -95,7 +103,10 @@ class _FakeStreamingLocalEngine implements LocalLlmEngine {
       endpoint: 'http://127.0.0.1:18099/v1',
       airGapLoopback: true,
       latencyMs: 6,
-      models: ['Qwen4-35B-A3B-Tarkh-Mobile-96E-Turbo-Q4Core-Q2-PV'],
+      models: [
+        'Qwen4-35B-A3B-Tarkh-Mobile-128E-Q2-PV',
+        'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV',
+      ],
     );
   }
 
@@ -105,14 +116,14 @@ class _FakeStreamingLocalEngine implements LocalLlmEngine {
     if (shouldThrow) {
       throw StateError('connection refused on 127.0.0.1:18099');
     }
-    yield const LocalLlmChunk(deltaText: '本机离线回复：');
+    yield const LocalLlmChunk(deltaText: '本机 256E-Q2-PV 离线回复：');
     yield const LocalLlmChunk(deltaText: '已收到请求，数据未出机。');
     yield const LocalLlmChunk(
       isDone: true,
       finishReason: 'stop',
       metrics: InferenceMetrics(
         engineLabel: '模拟 Tarkh 本地引擎',
-        modelName: 'Qwen4-35B-A3B-Tarkh-Mobile-96E-Turbo-Q4Core-Q2-PV',
+        modelName: 'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV',
         ttftMs: 42,
         totalMs: 280,
         generatedTokens: 12,
@@ -163,28 +174,11 @@ void main() {
     });
   });
 
-  group('Hardware Recommendation & TarkhLoopbackEngine', () {
-    test('recommends proper Qwen4-35B-A3B tier by phone RAM & i8mm', () {
-      const s24u12 = DeviceHardwareProfile(
-        platform: 'android',
-        manufacturer: 'Samsung',
-        deviceModel: 'SM-S928B',
-        sdkInt: 34,
-        abi: 'arm64-v8a',
-        cpuCores: 8,
-        hasI8mm: true,
-        hasDotProd: true,
-        hasFp16: true,
-        totalRamGb: 12.0,
-        availableRamGb: 7.2,
-        lowMemory: false,
-        availableStorageGb: 48.0,
-        totalStorageGb: 256.0,
-        runtimeBinaryInstalled: false,
-      );
-      final rec12 = TarkhMobileCatalog.recommend(s24u12);
-      expect(rec12.canRunQwen4, isTrue);
-      expect(rec12.recommended?.id, 'qwen4_128e_turbo');
+  group('256E-Q2-PV Readiness & TarkhLoopbackEngine', () {
+    test('defaults to 256E-Q2-PV and evaluates 16GB vs 12GB phone readiness', () {
+      const cfg = LocalEngineConfig();
+      expect(cfg.modelId, 'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV');
+      expect(cfg.isUsing256E, isTrue);
 
       const phone16 = DeviceHardwareProfile(
         platform: 'android',
@@ -203,39 +197,47 @@ void main() {
         totalStorageGb: 512.0,
         runtimeBinaryInstalled: false,
       );
-      final rec16 = TarkhMobileCatalog.recommend(phone16);
-      expect(rec16.recommended?.id, 'qwen4_256e');
+      final ready16 = TarkhMobileCatalog.assess256EReadiness(phone16, const []);
+      expect(ready16.hardwareReady, isTrue);
+      expect(ready16.ramReady, isTrue);
+      expect(
+        ready16.tarkhCliCommand,
+        contains('Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf'),
+      );
 
-      const phone8 = DeviceHardwareProfile(
+      const phone12 = DeviceHardwareProfile(
         platform: 'android',
-        manufacturer: 'OldPhone',
-        deviceModel: 'Budget8',
-        sdkInt: 31,
+        manufacturer: 'Samsung',
+        deviceModel: 'SM-S928B',
+        sdkInt: 34,
         abi: 'arm64-v8a',
         cpuCores: 8,
-        hasI8mm: false,
+        hasI8mm: true,
         hasDotProd: true,
         hasFp16: true,
-        totalRamGb: 8.0,
-        availableRamGb: 3.1,
+        totalRamGb: 12.0,
+        availableRamGb: 7.2,
         lowMemory: false,
-        availableStorageGb: 20.0,
-        totalStorageGb: 128.0,
+        availableStorageGb: 48.0,
+        totalStorageGb: 256.0,
         runtimeBinaryInstalled: false,
       );
-      final rec8 = TarkhMobileCatalog.recommend(phone8);
-      expect(rec8.canRunQwen4, isFalse);
-      expect(rec8.warnings, isNotEmpty);
+      final ready12 = TarkhMobileCatalog.assess256EReadiness(phone12, const []);
+      expect(ready12.ramReady, isFalse);
+      expect(ready12.warnings, isNotEmpty);
+      final rec12 = TarkhMobileCatalog.recommend(phone12);
+      expect(rec12.canRun256E, isFalse);
+      expect(rec12.recommended?.id, 'qwen4_256e');
     });
 
-    test('probes /v1/models and streams OpenAI SSE chunks from loopback', () async {
+    test('probes /v1/models and streams OpenAI SSE chunks for 256E-Q2-PV', () async {
       final mockClient = MockClient.streaming((request, bodyStream) async {
         if (request.url.path.endsWith('/v1/models')) {
           final bytes = utf8.encode(
             jsonEncode({
               'object': 'list',
               'data': [
-                {'id': 'Qwen4-35B-A3B-Tarkh-Mobile-96E-Turbo-Q4Core-Q2-PV'},
+                {'id': 'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV'},
               ],
             }),
           );
@@ -249,7 +251,7 @@ void main() {
         if (request.url.path.endsWith('/v1/chat/completions')) {
           final sse = [
             'data: {"choices":[{"delta":{"content":"你好，"}}]}\n\n',
-            'data: {"choices":[{"delta":{"content":"本地运行中。"}}]}\n\n',
+            'data: {"choices":[{"delta":{"content":"256E-Q2-PV 本地运行中。"}}]}\n\n',
             'data: [DONE]\n\n',
           ].join();
           return http.StreamedResponse(
@@ -274,19 +276,19 @@ void main() {
       expect(health.airGapLoopback, isTrue);
       expect(
         health.models,
-        contains('Qwen4-35B-A3B-Tarkh-Mobile-96E-Turbo-Q4Core-Q2-PV'),
+        contains('Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV'),
       );
 
       final chunks = await engine
           .streamChat(
             const LocalLlmRequest(
-              model: 'Qwen4-35B-A3B-Tarkh-Mobile-96E-Turbo-Q4Core-Q2-PV',
+              model: 'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV',
               messages: [LocalChatTurn(role: 'user', content: '测试')],
             ),
           )
           .toList();
       final fullText = chunks.map((c) => c.deltaText).join();
-      expect(fullText, '你好，本地运行中。');
+      expect(fullText, '你好，256E-Q2-PV 本地运行中。');
       expect(chunks.last.isDone, isTrue);
       expect(chunks.last.metrics?.generatedTokens, 2);
     });
@@ -336,10 +338,19 @@ void main() {
   });
 
   group('OfflineAppStore & Widget Smoke Tests', () {
-    test('streams chat, writes local memory, and supports rule fallback + purge', () async {
+    test('auto-binds scanned 256E-Q2-PV bundle, prioritizes 256E model, and handles fallback + purge', () async {
       final fake = _FakeStreamingLocalEngine();
-      final store = OfflineAppStore(engineOverride: fake);
+      final store = OfflineAppStore(
+        engineOverride: fake,
+        bridgeOverride: _FakeAndroidLocalLlmBridge(),
+      );
       await store.init();
+
+      // Auto-selected 256E-Q2-PV over 128E from /v1/models and auto-bound companion files
+      expect(store.engineConfig.modelId, 'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV');
+      expect(store.engineConfig.dflash2PackPath, endsWith('qwen4-dflash2-q4.pack'));
+      expect(store.engineConfig.mmprojPath, endsWith('mmproj-Qwen4-35B-A3B-Q8_0.gguf'));
+      expect(store.model256EReadiness.modelFileDetected, isTrue);
 
       await store.sendMessage(
         agentKey: 'offline_supervisor',
@@ -347,10 +358,10 @@ void main() {
       );
       final msgs = store.messagesFor('offline_supervisor');
       expect(msgs.length, 2);
-      expect(msgs.last.content, contains('本机离线回复'));
+      expect(msgs.last.content, contains('256E-Q2-PV'));
       expect(msgs.last.cards.any((c) => c.cardType == 'memory_card'), isTrue);
       expect(store.wikiPages.any((p) => p.contentMd.contains('黑咖啡')), isTrue);
-      expect(fake.capturedRequests, isNotEmpty);
+      expect(fake.capturedRequests.single.model, 'Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV');
 
       // Verify automatic fallback when local Tarkh server is unreachable
       final failingStore = OfflineAppStore(
@@ -372,7 +383,7 @@ void main() {
       expect(failingStore.trips, isEmpty);
     });
 
-    testWidgets('renders 3 offline tabs and opens chat room cleanly', (tester) async {
+    testWidgets('renders 256E-Q2-PV integration UI across all 3 offline tabs', (tester) async {
       final store = OfflineAppStore(
         engineOverride: _FakeStreamingLocalEngine(),
         bridgeOverride: _FakeAndroidLocalLlmBridge(),
@@ -383,6 +394,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Mireo 本地离线版'), findsOneWidget);
+      expect(find.text('零云端 · 默认接入 Qwen4-35B 256E-Q2-PV'), findsOneWidget);
       expect(find.text('进入离线总管对话'), findsOneWidget);
 
       // Switch to Offline Memory tab
@@ -394,11 +406,13 @@ void main() {
       await tester.tap(find.text('端侧模型'));
       await tester.pumpAndSettle();
       expect(find.text('端侧模型与隐私保险箱'), findsOneWidget);
-      expect(find.text('设备端侧算力体检（Qwen4-35B-A3B Tarkh 适配）'), findsOneWidget);
-      expect(find.text('Samsung SM-S928B'), findsOneWidget);
-      await tester.drag(find.byType(ListView).last, const Offset(0, -500));
+      expect(find.text('256E-Q2-PV 默认接入与设备算力体检'), findsOneWidget);
+      expect(find.text('OnePlus Flagship16'), findsOneWidget);
+      expect(find.text('一键绑定 256E-Q2-PV'), findsOneWidget);
+
+      await tester.drag(find.byType(ListView).last, const Offset(0, -600));
       await tester.pumpAndSettle();
-      expect(find.text('已扫描 2 个'), findsOneWidget);
+      expect(find.text('已扫描 3 个'), findsOneWidget);
 
       // Back to Hub and open chat room
       await tester.tap(find.text('本地总管'));

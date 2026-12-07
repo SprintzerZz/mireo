@@ -19,6 +19,7 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
   late final TextEditingController _modelCtrl;
   late final TextEditingController _ggufPathCtrl;
   late final TextEditingController _dflashPathCtrl;
+  late final TextEditingController _mmprojPathCtrl;
 
   @override
   void initState() {
@@ -28,6 +29,7 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
     _modelCtrl = TextEditingController(text: cfg.modelId);
     _ggufPathCtrl = TextEditingController(text: cfg.localModelPath);
     _dflashPathCtrl = TextEditingController(text: cfg.dflash2PackPath);
+    _mmprojPathCtrl = TextEditingController(text: cfg.mmprojPath);
   }
 
   @override
@@ -36,7 +38,17 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
     _modelCtrl.dispose();
     _ggufPathCtrl.dispose();
     _dflashPathCtrl.dispose();
+    _mmprojPathCtrl.dispose();
     super.dispose();
+  }
+
+  void _syncControllersFromStore() {
+    final cfg = widget.store.engineConfig;
+    _urlCtrl.text = cfg.loopbackBaseUrl;
+    _modelCtrl.text = cfg.modelId;
+    _ggufPathCtrl.text = cfg.localModelPath;
+    _dflashPathCtrl.text = cfg.dflash2PackPath;
+    _mmprojPathCtrl.text = cfg.mmprojPath;
   }
 
   Future<void> _saveEndpoint() async {
@@ -44,10 +56,11 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
       widget.store.engineConfig.copyWith(
         loopbackBaseUrl: _urlCtrl.text.trim(),
         modelId: _modelCtrl.text.trim().isEmpty
-            ? widget.store.engineConfig.modelId
+            ? TarkhMobileCatalog.primaryModelId
             : _modelCtrl.text.trim(),
         localModelPath: _ggufPathCtrl.text.trim(),
         dflash2PackPath: _dflashPathCtrl.text.trim(),
+        mmprojPath: _mmprojPathCtrl.text.trim(),
       ),
     );
     if (!mounted) return;
@@ -61,11 +74,17 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
       SnackBar(
         content: Text(
           health.reachable
-              ? '已连接本地引擎（${health.latencyMs}ms，模型数 ${health.models.length}）'
+              ? '已连接本地引擎（${health.latencyMs}ms，模型：${health.models.isEmpty ? widget.store.engineConfig.modelId : health.models.join(', ')}）'
               : (health.error ?? '未连接到本地推理服务'),
         ),
       ),
     );
+  }
+
+  Future<void> _bind256E() async {
+    await widget.store.bind256EPreset();
+    _syncControllersFromStore();
+    await _saveEndpoint();
   }
 
   Future<void> _confirmPurge() async {
@@ -106,17 +125,18 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
     final cs = Theme.of(context).colorScheme;
     final store = widget.store;
     final hw = store.hardware;
-    final rec = store.hardwareRecommendation;
+    final readiness = store.model256EReadiness;
     final cfg = store.engineConfig;
     final health = store.lastHealth;
     final runtimeRunning = store.nativeRuntimeStatus['running'] == true;
+    const p256 = TarkhMobileCatalog.primary256EProfile;
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('端侧模型与隐私保险箱'),
         actions: [
           IconButton(
-            tooltip: '重新检测硬件与扫描模型',
+            tooltip: '重新检测硬件与扫描 256E-Q2-PV',
             onPressed: store.isScanningModels ? null : store.refreshDeviceAndModels,
             icon: const Icon(Icons.refresh_rounded),
           ),
@@ -125,9 +145,9 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
         children: [
-          // 1. Hardware Self-Check & Qwen4-35B Quant Recommender
+          // 1. Dedicated 256E-Q2-PV Integration & Hardware Readiness Card
           _SectionTitle(
-            title: '设备端侧算力体检（Qwen4-35B-A3B Tarkh 适配）',
+            title: '256E-Q2-PV 默认接入与设备算力体检',
             trailing: Text(
               hw.displayDeviceName,
               style: Theme.of(context)
@@ -142,77 +162,127 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  Row(
+                    children: [
+                      Icon(
+                        readiness.hardwareReady && readiness.modelFileDetected
+                            ? Icons.verified_rounded
+                            : Icons.memory_rounded,
+                        size: 20,
+                        color: readiness.hardwareReady
+                            ? cs.primary
+                            : const Color(0xFFB45309),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          p256.filename,
+                          style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '零剪枝满血专家（256/256）· 总大小 ${p256.totalSizeGiB} GiB · 活跃内存 ${p256.activeRamGiB} GiB · '
+                    '闪存 Q4_0 PLE ${p256.flashPleGiB} GiB（0 MB RAM）· 盲测 PPL ${p256.blindPpl}（Top-1 ${p256.top1AccPct}%）',
+                    style: Theme.of(context)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: cs.onSurfaceVariant, height: 1.45),
+                  ),
+                  const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: [
                       _SpecPill(
-                        label: '内存',
+                        label: '内存 (需 16GB+)',
                         value:
                             '${hw.availableRamGb.toStringAsFixed(1)} / ${hw.totalRamGb.toStringAsFixed(1)} GB',
+                        ok: readiness.ramReady,
                       ),
                       _SpecPill(
-                        label: '存储剩余',
+                        label: '存储 (需 24GB+)',
                         value: '${hw.availableStorageGb.toStringAsFixed(1)} GB',
+                        ok: readiness.storageReady,
                       ),
-                      _SpecPill(label: 'ABI', value: hw.abi),
                       _SpecPill(
-                        label: 'i8mm',
-                        value: hw.hasI8mm ? '支持' : '未检出',
+                        label: '架构 / i8mm',
+                        value: '${hw.abi} · ${hw.hasI8mm ? 'i8mm' : '无i8mm'}',
+                        ok: readiness.abiReady && readiness.i8mmReady,
+                      ),
+                      _SpecPill(
+                        label: '256E 权重文件',
+                        value: readiness.modelFileDetected ? '已检出' : '待导入',
+                        ok: readiness.modelFileDetected,
+                      ),
+                      _SpecPill(
+                        label: 'DFlash2 加速包',
+                        value: readiness.dflash2Detected ? '已检出' : '可选',
+                        ok: readiness.dflash2Detected,
                       ),
                     ],
                   ),
                   const SizedBox(height: 12),
                   Text(
-                    '适配评估：${rec.tierLabel}',
-                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                    '就绪状态：${readiness.statusLabel}',
+                    style: Theme.of(context).textTheme.labelLarge?.copyWith(
                           fontWeight: FontWeight.w700,
-                          color: rec.canRunQwen4 ? cs.primary : const Color(0xFFB45309),
+                          color: readiness.hardwareReady
+                              ? cs.primary
+                              : const Color(0xFFB45309),
                         ),
                   ),
-                  if (rec.recommended != null) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      '推荐权重：${rec.recommended!.filename}\n'
-                      '活跃内存约 ${rec.recommended!.activeRamGiB} GiB · 闪存 PLE ${rec.recommended!.flashPleGiB} GiB (0 MB RAM) · '
-                      '${rec.recommended!.expertsLabel} · 盲测 PPL ${rec.recommended!.blindPpl}',
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(height: 1.45),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        OutlinedButton.icon(
-                          onPressed: () {
-                            _modelCtrl.text = rec.recommended!.filename
-                                .replaceAll('.gguf', '');
-                            _saveEndpoint();
-                          },
-                          icon: const Icon(Icons.check_circle_outline_rounded, size: 16),
-                          label: const Text('采用推荐模型 ID'),
-                        ),
-                        if (rec.cliCommand.isNotEmpty)
-                          OutlinedButton.icon(
-                            onPressed: () async {
-                              await Clipboard.setData(
-                                ClipboardData(text: rec.cliCommand),
-                              );
-                              if (context.mounted) {
-                                ScaffoldMessenger.of(context).showSnackBar(
-                                  const SnackBar(
-                                    content: Text('已复制 Tarkh quanta_core 本地启动命令'),
-                                  ),
-                                );
-                              }
-                            },
-                            icon: const Icon(Icons.copy_rounded, size: 16),
-                            label: const Text('复制 Tarkh 启动命令'),
-                          ),
-                      ],
-                    ),
-                  ],
-                  for (final warn in rec.warnings) ...[
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: _bind256E,
+                        icon: const Icon(Icons.link_rounded, size: 16),
+                        label: const Text('一键绑定 256E-Q2-PV'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          await Clipboard.setData(
+                            ClipboardData(text: readiness.tarkhCliCommand),
+                          );
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('已复制 256E-Q2-PV Tarkh 启动命令'),
+                              ),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.copy_rounded, size: 16),
+                        label: const Text('复制 Tarkh 命令'),
+                      ),
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          await Clipboard.setData(
+                            const ClipboardData(
+                              text: TarkhMobileCatalog.primaryDownloadUrl,
+                            ),
+                          );
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('已复制 Hugging Face 256E-Q2-PV 权重地址'),
+                              ),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.download_outlined, size: 16),
+                        label: const Text('复制权重链接'),
+                      ),
+                    ],
+                  ),
+                  for (final warn in readiness.warnings) ...[
                     const SizedBox(height: 6),
                     Text(
                       '注意：$warn',
@@ -272,7 +342,8 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
                     controller: _modelCtrl,
                     enabled: cfg.mode != OfflineEngineMode.offlineRuleOnly,
                     decoration: const InputDecoration(
-                      labelText: '模型名称 / ID',
+                      labelText: '模型名称 / ID（默认 256E-Q2-PV）',
+                      hintText: TarkhMobileCatalog.primaryModelId,
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
@@ -310,7 +381,7 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
                     const SizedBox(height: 10),
                     Text(
                       health.reachable
-                          ? '状态：在线（${health.endpoint} · ${health.latencyMs}ms · 模型：${health.models.isEmpty ? '默认' : health.models.join(', ')}）'
+                          ? '状态：在线（${health.endpoint} · ${health.latencyMs}ms · 模型：${health.models.isEmpty ? cfg.modelId : health.models.join(', ')}）'
                           : '状态：离线（${health.error ?? '不可达'}）',
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                             color: health.reachable
@@ -326,7 +397,7 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
 
           const SizedBox(height: 18),
           _SectionTitle(
-            title: '本机 GGUF / DFlash2 模型文件管理',
+            title: '本机 256E-Q2-PV / DFlash2 / 视觉权重管理',
             trailing: Text(
               '已扫描 ${store.scannedModels.length} 个',
               style: Theme.of(context)
@@ -352,7 +423,7 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
                   const SizedBox(height: 10),
                   if (store.scannedModels.isEmpty)
                     const Text(
-                      '未自动发现 .gguf / .pack 文件。你可将 Qwen4-35B-A3B-*.gguf 放入手机内部存储/Tarkh/models/，或下方手动填写路径。',
+                      '未自动发现权重文件。请将 Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf（21.63 GiB）与可选 qwen4-dflash2-q4.pack（212 MiB）放入手机内部存储/Tarkh/models/。',
                       style: TextStyle(fontSize: 12, height: 1.4),
                     )
                   else
@@ -361,10 +432,15 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         leading: Icon(
-                          m.role == 'dflash2_pack'
-                              ? Icons.flash_on_rounded
-                              : Icons.inventory_2_outlined,
+                          m.isTarget256E
+                              ? Icons.verified_outlined
+                              : m.role == 'dflash2_pack'
+                                  ? Icons.flash_on_rounded
+                                  : m.role == 'vision_mmproj'
+                                      ? Icons.visibility_outlined
+                                      : Icons.inventory_2_outlined,
                           size: 20,
+                          color: m.isTarget256E ? cs.primary : null,
                         ),
                         title: Text(
                           m.name,
@@ -378,6 +454,8 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
                           onPressed: () {
                             if (m.role == 'dflash2_pack') {
                               _dflashPathCtrl.text = m.path;
+                            } else if (m.role == 'vision_mmproj') {
+                              _mmprojPathCtrl.text = m.path;
                             } else {
                               _ggufPathCtrl.text = m.path;
                               _modelCtrl.text = m.name.replaceAll('.gguf', '');
@@ -391,9 +469,8 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
                   TextField(
                     controller: _ggufPathCtrl,
                     decoration: const InputDecoration(
-                      labelText: '主模型 GGUF 路径（原生托管模式用）',
-                      hintText:
-                          '/storage/emulated/0/Tarkh/models/Qwen4-35B-A3B-Tarkh-Mobile-96E-Turbo-Q4Core-Q2-PV.gguf',
+                      labelText: '256E-Q2-PV 主模型路径（原生托管模式用）',
+                      hintText: LocalEngineConfig.default256EModelPath,
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
@@ -403,7 +480,18 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
                     controller: _dflashPathCtrl,
                     decoration: const InputDecoration(
                       labelText: 'DFlash2 加速包路径（可选，212 MiB）',
-                      hintText: '/storage/emulated/0/Tarkh/models/qwen4-dflash2-q4.pack',
+                      hintText: LocalEngineConfig.defaultDflash2Path,
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _mmprojPathCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '视觉投影 mmproj 路径（可选，586 MiB）',
+                      hintText:
+                          '/storage/emulated/0/Tarkh/models/mmproj-Qwen4-35B-A3B-Q8_0.gguf',
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
@@ -423,7 +511,7 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
                                       SnackBar(
                                         content: Text(
                                           res['ok'] == true
-                                              ? '已启动本机托管推理进程（${res['endpoint']}）'
+                                              ? '已启动 256E-Q2-PV 本机托管进程（${res['endpoint']}）'
                                               : (res['message']?.toString() ?? '启动失败'),
                                         ),
                                       ),
@@ -494,7 +582,7 @@ class _LocalEngineScreenState extends State<LocalEngineScreen> {
           ),
 
           const SizedBox(height: 18),
-          const _SectionTitle(title: 'Qwen4-35B-A3B Tarkh 档位速查'),
+          const _SectionTitle(title: 'Qwen4-35B-A3B Tarkh 档位对比（以 256E-Q2-PV 为主）'),
           for (final p in TarkhMobileCatalog.profiles)
             Card(
               margin: const EdgeInsets.only(bottom: 8),
@@ -548,10 +636,15 @@ class _SectionTitle extends StatelessWidget {
 }
 
 class _SpecPill extends StatelessWidget {
-  const _SpecPill({required this.label, required this.value});
+  const _SpecPill({
+    required this.label,
+    required this.value,
+    this.ok = true,
+  });
 
   final String label;
   final String value;
+  final bool ok;
 
   @override
   Widget build(BuildContext context) {
@@ -559,7 +652,9 @@ class _SpecPill extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withAlpha(150),
+        color: ok
+            ? cs.primaryContainer.withAlpha(110)
+            : cs.surfaceContainerHighest.withAlpha(150),
         borderRadius: BorderRadius.circular(10),
       ),
       child: Column(
@@ -577,6 +672,7 @@ class _SpecPill extends StatelessWidget {
             value,
             style: Theme.of(context).textTheme.labelMedium?.copyWith(
                   fontWeight: FontWeight.w700,
+                  color: ok ? cs.onPrimaryContainer : cs.onSurface,
                   fontFeatures: const [FontFeature.tabularFigures()],
                 ),
           ),

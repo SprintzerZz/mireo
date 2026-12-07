@@ -41,6 +41,8 @@ object LocalLlmBridgePlugin {
     @Volatile
     private var runtimeDflash2Path: String? = null
     @Volatile
+    private var runtimeMmprojPath: String? = null
+    @Volatile
     private var runtimeStartedAtMs: Long? = null
 
     fun register(context: Context, flutterEngine: FlutterEngine) {
@@ -75,6 +77,7 @@ object LocalLlmBridgePlugin {
                     "startLocalRuntime" -> {
                         val modelPath = args["model_path"]?.toString()?.trim().orEmpty()
                         val dflash2Path = args["dflash2_path"]?.toString()?.trim().orEmpty()
+                        val mmprojPath = args["mmproj_path"]?.toString()?.trim().orEmpty()
                         val port = (args["port"] as? Number)?.toInt() ?: 18099
                         val threads = (args["threads"] as? Number)?.toInt() ?: 6
                         val repackInplace = args["repack_inplace"] == true
@@ -83,6 +86,7 @@ object LocalLlmBridgePlugin {
                                 context = context,
                                 modelPath = modelPath,
                                 dflash2Path = dflash2Path.ifEmpty { null },
+                                mmprojPath = mmprojPath.ifEmpty { null },
                                 port = port,
                                 threads = threads,
                                 repackInplace = repackInplace,
@@ -246,6 +250,7 @@ object LocalLlmBridgePlugin {
         val name = file.name
         val isGguf = name.lowercase().endsWith(".gguf")
         val headerValid = if (isGguf) isValidGgufHeader(file) else file.length() > 0
+        val isTarget256E = name.lowercase().contains("256e-q2-pv")
         return mapOf(
             "exists" to true,
             "readable" to file.canRead(),
@@ -253,6 +258,7 @@ object LocalLlmBridgePlugin {
             "path" to file.absolutePath,
             "size_bytes" to file.length(),
             "role" to classifyModelRole(name),
+            "is_target_256e" to isTarget256E,
             "gguf_magic_valid" to headerValid,
             "last_modified_ms" to file.lastModified(),
         )
@@ -286,7 +292,10 @@ object LocalLlmBridgePlugin {
                 results.add(inspectSingleFile(f.absolutePath))
             }
         }
-        results.sortByDescending { (it["size_bytes"] as? Number)?.toLong() ?: 0L }
+        results.sortWith(
+            compareByDescending<Map<String, Any?>> { it["is_target_256e"] == true }
+                .thenByDescending { (it["size_bytes"] as? Number)?.toLong() ?: 0L }
+        )
         return results
     }
 
@@ -304,6 +313,7 @@ object LocalLlmBridgePlugin {
             "endpoint" to "http://127.0.0.1:$runtimePort/v1",
             "model_path" to runtimeModelPath,
             "dflash2_path" to runtimeDflash2Path,
+            "mmproj_path" to runtimeMmprojPath,
             "started_at_ms" to runtimeStartedAtMs,
             "binary_installed" to (binary != null),
             "binary_path" to binary?.absolutePath,
@@ -314,6 +324,7 @@ object LocalLlmBridgePlugin {
         context: Context,
         modelPath: String,
         dflash2Path: String?,
+        mmprojPath: String?,
         port: Int,
         threads: Int,
         repackInplace: Boolean,
@@ -368,9 +379,14 @@ object LocalLlmBridgePlugin {
                             "--draft-tap", "block-input",
                             "--spec-k", "4",
                             "--draft-conf", "0.45",
+                            "--df2-vocab", "32768",
+                            "--lookup-max-t", "24",
+                            "--hot-head-tau", "2.5",
                         )
                     )
                 }
+            } else if (!mmprojPath.isNullOrBlank() && File(mmprojPath).exists()) {
+                cmd.addAll(listOf("--mmproj", mmprojPath))
             }
 
             return try {
@@ -381,6 +397,7 @@ object LocalLlmBridgePlugin {
                 runtimePort = port
                 runtimeModelPath = modelFile.absolutePath
                 runtimeDflash2Path = dflash2Path
+                runtimeMmprojPath = mmprojPath
                 runtimeStartedAtMs = System.currentTimeMillis()
 
                 emitEvent(

@@ -212,7 +212,7 @@ class _OfflineChatScreenState extends State<OfflineChatScreen> {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            '你的输入、记忆与合同原文均仅在手机本机处理。支持连接 127.0.0.1:18099 的 Tarkh Qwen4 模型，或在无模型时使用本地规则引擎。',
+                            '你的输入、记忆与合同原文均仅在手机本机处理。默认接入 127.0.0.1:18099 的 Qwen4-35B-A3B 256E-Q2-PV（零剪枝满血版），未启动模型时自动走本地规则引擎。',
                             textAlign: TextAlign.center,
                             style: Theme.of(context)
                                 .textTheme
