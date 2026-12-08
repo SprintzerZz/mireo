@@ -152,6 +152,13 @@ class WikiUpsertRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=128)
     summary_md: str = Field(..., min_length=1, max_length=8000)
     facts_json: dict[str, Any] = Field(default_factory=dict)
+    linked_keys: list[str] | None = None
+
+
+class WikiLinkCreateRequest(BaseModel):
+    source_ref: str = Field(..., min_length=3, max_length=164)
+    target_ref: str = Field(..., min_length=3, max_length=164)
+    bidirectional: bool = True
 
 
 class ApprovalDecisionRequest(BaseModel):

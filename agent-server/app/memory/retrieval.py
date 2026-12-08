@@ -27,7 +27,7 @@ from app.memory.embeddings import (
     normalize_vector_f32,
 )
 from app.memory.importance import compute_memory_strength
-from app.memory.wiki_store import list_user_wiki
+from app.memory.wiki_store import make_wiki_ref, parse_wiki_ref
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +63,7 @@ class WikiSearchHit:
     semantic_score: float
     matched_terms: list[str]
     memory_strength: float = 0.0
+    via_link_from: str | None = None
 
 
 @dataclass(slots=True)
@@ -819,6 +820,8 @@ async def search_relevant_wiki(
     allowed_entity_types: set[str] | None = None,
     adaptive: bool = False,
     min_k: int = 0,
+    expand_links: bool = True,
+    max_link_hops: int = 2,
     timing_out: dict[str, float] | None = None,
 ) -> list[WikiSearchHit]:
     """Production 3-signal hybrid retrieval engine:
@@ -930,5 +933,68 @@ async def search_relevant_wiki(
         )
 
     if adaptive:
-        return select_adaptive_wiki_hits(hits, min_k=min_k, max_k=top_k)
+        hits = select_adaptive_wiki_hits(hits, min_k=min_k, max_k=top_k)
+
+    # P1: Optional 1-hop bidirectional Wiki link expansion (strictly enforcing namespace & tenant isolation)
+    if expand_links and max_link_hops > 0 and hits:
+        seen_ids = {h.page.id for h in hits}
+        seen_refs = {make_wiki_ref(h.page.entity_type, h.page.entity_key) for h in hits}
+        candidate_links: list[tuple[str, str, float]] = []  # (target_ref, parent_ref, parent_score)
+        queued_refs: set[str] = set()
+        for h in hits[:3]:
+            parent_ref = make_wiki_ref(h.page.entity_type, h.page.entity_key)
+            for raw_ref in getattr(h.page, "linked_keys", None) or []:
+                parsed = parse_wiki_ref(str(raw_ref))
+                if parsed is None:
+                    continue
+                tgt_type, tgt_key = parsed
+                if allowed_entity_types is not None and tgt_type not in allowed_entity_types:
+                    continue
+                canon = make_wiki_ref(tgt_type, tgt_key)
+                if canon in seen_refs or canon in queued_refs:
+                    continue
+                queued_refs.add(canon)
+                candidate_links.append((canon, parent_ref, h.score))
+                if len(candidate_links) >= max_link_hops:
+                    break
+            if len(candidate_links) >= max_link_hops:
+                break
+
+        if candidate_links:
+            target_pairs = [parse_wiki_ref(ref) for ref, _, _ in candidate_links]
+            types_set = {p[0] for p in target_pairs if p is not None}
+            keys_set = {p[1] for p in target_pairs if p is not None}
+            linked_rows = list(
+                (
+                    await db.scalars(
+                        select(EntityWiki).where(
+                            EntityWiki.user_id == user_id,
+                            EntityWiki.entity_type.in_(types_set),
+                            EntityWiki.entity_key.in_(keys_set),
+                        )
+                    )
+                ).all()
+            )
+            linked_by_ref = {
+                make_wiki_ref(p.entity_type, p.entity_key): p for p in linked_rows
+            }
+            for canon, parent_ref, parent_score in candidate_links:
+                linked_page = linked_by_ref.get(canon)
+                if linked_page is None or linked_page.id in seen_ids:
+                    continue
+                if (linked_page.facts_json or {}).get("archived") is True:
+                    continue
+                seen_ids.add(linked_page.id)
+                hits.append(
+                    WikiSearchHit(
+                        page=linked_page,
+                        score=round(max(0.15, parent_score * 0.72), 4),
+                        lexical_score=0.0,
+                        semantic_score=0.0,
+                        matched_terms=[f"link:{parent_ref}"],
+                        memory_strength=float(getattr(linked_page, "importance", 0.7) or 0.7),
+                        via_link_from=parent_ref,
+                    )
+                )
+
     return hits

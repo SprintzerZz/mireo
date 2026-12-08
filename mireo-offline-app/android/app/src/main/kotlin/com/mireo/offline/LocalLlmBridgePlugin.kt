@@ -95,6 +95,11 @@ object LocalLlmBridgePlugin {
                     }
                     "stopLocalRuntime" -> result.success(stopLocalRuntime())
                     "launchTarkhApp" -> result.success(launchTarkhApp(context))
+                    "exportWikiVault" -> {
+                        val vaultName = args["vault_name"]?.toString()?.trim()?.ifEmpty { "MireoVault" } ?: "MireoVault"
+                        val rawFiles = args["files"] as? Map<*, *> ?: emptyMap<Any, Any>()
+                        result.success(exportWikiVault(context, vaultName, rawFiles))
+                    }
                     else -> result.notImplemented()
                 }
             }
@@ -458,6 +463,50 @@ object LocalLlmBridgePlugin {
         }
         emitEvent("runtime_stopped", emptyMap())
         return mapOf("ok" to true)
+    }
+
+    private fun exportWikiVault(
+        context: Context,
+        vaultName: String,
+        rawFiles: Map<*, *>,
+    ): Map<String, Any?> {
+        val safeVault = vaultName.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifEmpty { "MireoVault" }
+        val parentBase = context.getExternalFilesDir(null) ?: context.filesDir
+        val vaultDir = File(parentBase, safeVault)
+        if (!vaultDir.exists()) {
+            vaultDir.mkdirs()
+        }
+        val canonicalRoot = try {
+            vaultDir.canonicalPath
+        } catch (e: Exception) {
+            return mapOf("ok" to false, "message" to "无法创建导出目录：${e.message}")
+        }
+
+        var written = 0
+        for ((k, v) in rawFiles) {
+            val relPath = k?.toString()?.trim()?.replace("\\", "/") ?: continue
+            val content = v?.toString() ?: continue
+            if (relPath.isEmpty() || relPath.startsWith("/") || relPath.contains("..")) {
+                continue
+            }
+            val target = File(vaultDir, relPath)
+            val canonicalTarget = try {
+                target.canonicalPath
+            } catch (_: Exception) {
+                continue
+            }
+            if (!canonicalTarget.startsWith(canonicalRoot + File.separator)) {
+                continue
+            }
+            target.parentFile?.mkdirs()
+            target.writeText(content, Charsets.UTF_8)
+            written += 1
+        }
+        return mapOf(
+            "ok" to true,
+            "vault_dir" to vaultDir.absolutePath,
+            "files_written" to written,
+        )
     }
 
     private fun launchTarkhApp(context: Context): Map<String, Any?> {

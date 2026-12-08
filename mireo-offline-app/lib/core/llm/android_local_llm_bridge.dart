@@ -121,6 +121,29 @@ class AndroidLocalLlmBridge {
     }
   }
 
+  Future<Map<String, dynamic>> exportWikiVault(
+    Map<String, String> files, {
+    String vaultName = 'MireoVault',
+  }) async {
+    if (!isAndroid) {
+      return {
+        'ok': false,
+        'code': 'NON_ANDROID_HOST',
+        'message': '当前非 Android 设备，可直接点击「复制全部 Markdown」保存为本地 .md 文件。',
+      };
+    }
+    try {
+      final raw = await _method.invokeMethod<dynamic>('exportWikiVault', {
+        'vault_name': vaultName,
+        'files': files,
+      });
+      if (raw is Map) return Map<String, dynamic>.from(raw);
+    } catch (e) {
+      return {'ok': false, 'message': '导出失败：$e'};
+    }
+    return {'ok': false, 'message': '导出返回空结果'};
+  }
+
   Future<Map<String, dynamic>> launchTarkhApp() async {
     if (!isAndroid) {
       return {'launched': false, 'message': '仅 Android 设备支持唤起 Tarkh App'};

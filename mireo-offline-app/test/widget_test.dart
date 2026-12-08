@@ -11,6 +11,7 @@ import 'package:mireo_offline_app/core/llm/android_local_llm_bridge.dart';
 import 'package:mireo_offline_app/core/llm/local_llm_engine.dart';
 import 'package:mireo_offline_app/core/llm/tarkh_loopback_engine.dart';
 import 'package:mireo_offline_app/core/memory/local_wiki_store.dart';
+import 'package:mireo_offline_app/core/memory/local_wiki_vault_exporter.dart';
 import 'package:mireo_offline_app/core/models/offline_models.dart';
 import 'package:mireo_offline_app/core/state/offline_app_store.dart';
 import 'package:mireo_offline_app/core/tools/offline_contract_analyzer.dart';
@@ -316,24 +317,69 @@ void main() {
       expect(report.findings.length, greaterThanOrEqualTo(4));
     });
 
-    test('retrieves matching local Wiki pages via BM25', () async {
+    test('retrieves matching local Wiki pages via BM25 + 1-hop links, lints, and exports Obsidian Vault', () async {
       final prefs = await SharedPreferences.getInstance();
       final wiki = LocalWikiStore();
       await wiki.load(prefs);
       await wiki.upsert(
         prefs,
         OfflineWikiPage(
-          id: 'wiki_rent_1',
-          category: 'rental_case',
-          title: '西湖区翠苑租房合同备忘',
-          contentMd: '月租 4200 元，押一付三，要求房东维修空调。',
-          tags: const ['租房', '西湖区'],
+          id: 'wiki_commute_1',
+          category: 'travel_profile',
+          title: '杭州地铁通勤笔记',
+          contentMd: '2号线学院路站步行 6 分钟。',
+          tags: const ['通勤'],
           updatedAt: DateTime(2026, 12, 7),
         ),
       );
-      final hits = wiki.search('西湖区租房空调');
-      expect(hits, isNotEmpty);
-      expect(hits.first.id, 'wiki_rent_1');
+      await wiki.upsert(
+        prefs,
+        OfflineWikiPage(
+          id: 'wiki_rent_1',
+          category: 'rental_case',
+          title: '西湖区翠苑租房合同备忘',
+          contentMd: '月租 4200 元，押一付三，要求房东维修空调。参考 [[杭州地铁通勤笔记]]。',
+          tags: const ['租房', '西湖区'],
+          linkedIds: const ['wiki_ghost_broken'],
+          updatedAt: DateTime(2026, 12, 7),
+        ),
+      );
+
+      // Automatic inline [[title]] resolution + backlink sync + 1-hop search expansion
+      final hits = wiki.search('西湖区租房空调', topK: 1, expandLinks: true);
+      expect(hits.map((p) => p.id), containsAll(['wiki_rent_1', 'wiki_commute_1']));
+      expect(wiki.findById('wiki_commute_1')!.linkedIds, contains('wiki_rent_1'));
+      final ctxBlock = wiki.buildContextBlock('西湖区租房空调', topK: 1);
+      expect(ctxBlock, contains('[1-hop 关联记忆]'));
+
+      // Offline Wiki Lint prunes dangling link
+      final lint = await wiki.lintAndRepair(prefs, applyFixes: true);
+      expect(lint.brokenLinksPruned, 1);
+      expect(wiki.findById('wiki_rent_1')!.linkedIds, isNot(contains('wiki_ghost_broken')));
+
+      // P2: Obsidian Markdown Vault export generates index.md + frontmatter pages + trips table
+      final bundle = LocalWikiVaultExporter.build(
+        pages: wiki.pages,
+        trips: [
+          OfflineTrip(
+            id: 'trip_g31',
+            trainNo: 'G31',
+            departStation: '北京南',
+            arriveStation: '杭州东',
+            departTime: DateTime(2026, 12, 18, 8, 0),
+            seatInfo: '05车02A号',
+            ticketGate: '10A',
+          ),
+        ],
+      );
+      expect(bundle.files.containsKey('index.md'), isTrue);
+      expect(bundle.files.containsKey('trips/12306_trips.md'), isTrue);
+      expect(bundle.indexMd, contains('[[西湖区翠苑租房合同备忘]]'));
+      expect(bundle.linkCount, greaterThanOrEqualTo(1));
+      final rentMd = bundle.files['pages/西湖区翠苑租房合同备忘.md']!;
+      expect(rentMd, contains('category: "rental_case"'));
+      expect(rentMd, contains('- [[杭州地铁通勤笔记]]'));
+      expect(bundle.toCombinedMarkdown(), contains('离线 12306 行程记录'));
     });
   });
 
@@ -397,10 +443,22 @@ void main() {
       expect(find.text('零云端 · 默认接入 Qwen4-35B 256E-Q2-PV'), findsOneWidget);
       expect(find.text('进入离线总管对话'), findsOneWidget);
 
-      // Switch to Offline Memory tab
+      // Switch to Offline Memory tab & verify Lint + Obsidian Vault Export UI
       await tester.tap(find.text('离线记忆'));
       await tester.pumpAndSettle();
       expect(find.text('本机离线记忆与行程'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('本机 Wiki 体检 (Lint)'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('本机 Wiki 体检'), findsOneWidget);
+      await tester.tap(find.text('知道了'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('导出 Obsidian Markdown Vault'));
+      await tester.pumpAndSettle();
+      expect(find.text('导出 Obsidian / Markdown Vault'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
 
       // Switch to Local Engine & Privacy Vault tab
       await tester.tap(find.text('端侧模型'));

@@ -9,6 +9,7 @@ import '../llm/android_local_llm_bridge.dart';
 import '../llm/local_llm_engine.dart';
 import '../llm/tarkh_loopback_engine.dart';
 import '../memory/local_wiki_store.dart';
+import '../memory/local_wiki_vault_exporter.dart';
 import '../models/offline_models.dart';
 import '../tools/offline_contract_analyzer.dart';
 import '../tools/offline_sms_parser.dart';
@@ -382,6 +383,38 @@ class OfflineAppStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<OfflineWikiLintReport?> runOfflineWikiLint({
+    bool applyFixes = true,
+  }) async {
+    if (_prefs == null) return null;
+    final report = await wikiStore.lintAndRepair(
+      _prefs!,
+      trips: trips,
+      applyFixes: applyFixes,
+    );
+    notifyListeners();
+    return report;
+  }
+
+  ObsidianVaultBundle buildObsidianVaultBundle() {
+    return LocalWikiVaultExporter.build(
+      pages: wikiPages,
+      trips: trips,
+    );
+  }
+
+  Future<Map<String, dynamic>> exportObsidianVault() async {
+    final bundle = buildObsidianVaultBundle();
+    final res = await bridge.exportWikiVault(bundle.files);
+    return {
+      ...res,
+      'page_count': bundle.pageCount,
+      'link_count': bundle.linkCount,
+      'trip_count': bundle.tripCount,
+      'file_count': bundle.files.length,
+    };
+  }
+
   Future<OfflineTrip?> import12306Sms(String rawText, {String? roomKey}) async {
     final parsed = OfflineSmsParser.parse(rawText);
     if (parsed == null) return null;
@@ -407,6 +440,7 @@ class OfflineAppStore extends ChangeNotifier {
               '${parsed.seatInfo.isNotEmpty ? '- 座位：${parsed.seatInfo}\n' : ''}'
               '${parsed.ticketGate.isNotEmpty ? '- 检票口：${parsed.ticketGate}\n' : ''}',
           tags: ['12306', parsed.trainNo, parsed.departStation, parsed.arriveStation],
+          linkedIds: const ['wiki_profile_default'],
           updatedAt: DateTime.now(),
         ),
       );

@@ -114,8 +114,8 @@ flowchart TD
 ### 3.3 四层个人记忆引擎（L1 ~ L4）与混合检索
 - **L1 工作记忆**：滑动窗口对话上下文、省略追问消解（`infer_followup_context`）与实时隐式偏好规则抽取（含否定词守卫与权威度防覆盖）。
 - **L2 情景摘要**：基于水位线步长的滚动会话摘要压缩（`compact_conversation_if_needed`），避免长对话上下文无限膨胀。
-- **L3 实体化个人 Wiki（`pa_entity_wiki`）**：按 `user_profile` / `rental_case` / `travel_profile` / `user_note` 维护透明可编辑的结构化 Markdown + JSON 档案；支持 **BM25 + 向量（pgvector HNSW / 二值量化 BQ）+ RRF 融合 + 艾宾浩斯遗忘衰减 + Adaptive TopK + 动态 Token 预算分配**，并通过 `pa_user_wiki_meta` 单调版本实现 O(1) 缓存新鲜度校验与命名空间隔离。
-- **L4 夜间离线归并**：每日低谷期增量整理新消息与用户提醒反馈，冲突覆盖旧事实并动态微调个人提醒策略参数。
+- **L3 实体化个人 Wiki（`pa_entity_wiki`）**：按 `user_profile` / `rental_case` / `travel_profile` / `user_note` 维护透明可编辑的结构化 Markdown + JSON 档案；支持 **BM25 + 向量（pgvector HNSW / 二值量化 BQ）+ RRF 融合 + 艾宾浩斯遗忘衰减 + Adaptive TopK + 动态 Token 预算分配**，并通过 `pa_user_wiki_meta` 单调版本实现 O(1) 缓存新鲜度校验与命名空间隔离；同时支持 **`[[type:key]]` / `linked_keys` 双向关联图谱、1-hop 关联扩展召回（严格遵守自定义 Agent 实体命名空间隔离）与 `/api/v1/wiki/index` 全局 `index.md` 导航**。
+- **L4 夜间离线归并 & Wiki Lint**：每日低谷期增量整理新消息与用户提醒反馈，并自动执行 **Wiki Lint（`wiki_lint.py` / `POST /api/v1/wiki/lint`）**——清理悬空断链、补齐双向背链、降权归档过期 12306 行程、基于 Jaccard 相似度归并重复笔记、标注跨页结构化事实冲突（及可选轻量 `P2_FAST` LLM 语义矛盾巡检）。
 
 ### 3.4 SentinelGate 权限分级、HITL 闭环与隐私零信任
 - **L0 ~ L3 四级门禁与全链路审计（`pa_sentinel_audit`）**：
@@ -141,8 +141,9 @@ flowchart TD
 - **统一端侧接口与 Android 原生桥接**：
   - Flutter 层提供统一 `LocalLlmEngine` 抽象与 `TarkhLoopbackEngine`（OpenAI 兼容 SSE 流式推理、`/v1/models` 优先锁定 `256E-Q2-PV`、首字延迟与 `tok/s` 统计、随时中断生成）；
   - Kotlin 原生桥接 `LocalLlmBridgePlugin`（`MethodChannel('com.mireo.offline/llm')` + `EventChannel('com.mireo.offline/llm_events')`）负责硬件体检（总/可用 RAM、剩余存储、ARM64 ABI、`/proc/cpuinfo` `i8mm`/SDOT/FP16）、本地 `.gguf`/`.pack` 扫盘与 4 字节 GGUF 魔数头校验、自动绑定 `256E-Q2-PV` 权重包、托管启停 `quanta_core` / `llama-server` 进程与一键唤起 Tarkh App。
-- **零模型离线工具兜底 & 后端免 Key 本地/USB-C 通道**：
-  - 手机未启动大模型时自动降级为纯本地规则引擎（本机 BM25 Entity Wiki 检索、离线 12306 短信解析建行程、《民法典》租房霸王条款初审）；
+- **零模型离线工具兜底、Obsidian Vault 导出 & 后端免 Key 本地/USB-C 通道**：
+  - 手机未启动大模型时自动降级为纯本地规则引擎（本机 BM25 + 1-hop 双向关联 Entity Wiki 检索、本机零模型 Wiki Lint 体检、离线 12306 短信解析建行程、《民法典》租房霸王条款初审）；
+  - 支持将本机 Wiki 与离线行程一键导出为标准 **Obsidian Markdown Vault**（含 `index.md` 总目录、YAML Frontmatter、`[[wikilink]]` 双向链接与 `trips/12306_trips.md`，支持 Android 本地目录写入与剪贴板复制）；
   - `agent-server` 同步支持 `LLM_PROVIDER=local_tarkh | local_llama` 免云端 `LLM_API_KEY` 直连手机 Tarkh USB-C 映射端口（默认 `http://127.0.0.1:18099/v1`），并提供 `/api/v1/local-llm/*` 档位查询、硬件推荐、回环探活与运行时热切换接口。
 
 ---

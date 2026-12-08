@@ -109,6 +109,10 @@ def _ensure_incremental_columns(sync_conn) -> None:
             sync_conn.execute(
                 text("ALTER TABLE pa_entity_wiki ADD COLUMN last_accessed_at TIMESTAMP")
             )
+        if "linked_keys" not in wiki_cols:
+            sync_conn.execute(
+                text("ALTER TABLE pa_entity_wiki ADD COLUMN linked_keys TEXT NOT NULL DEFAULT '[]'")
+            )
         sync_conn.execute(
             text(
                 "CREATE INDEX IF NOT EXISTS idx_pa_wiki_user_ver_upd "

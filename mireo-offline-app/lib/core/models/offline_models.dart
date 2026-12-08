@@ -524,6 +524,7 @@ class OfflineWikiPage {
     required this.contentMd,
     required this.updatedAt,
     this.tags = const [],
+    this.linkedIds = const [],
   });
 
   final String id;
@@ -532,6 +533,26 @@ class OfflineWikiPage {
   final String contentMd;
   final DateTime updatedAt;
   final List<String> tags;
+  final List<String> linkedIds;
+
+  OfflineWikiPage copyWith({
+    String? category,
+    String? title,
+    String? contentMd,
+    DateTime? updatedAt,
+    List<String>? tags,
+    List<String>? linkedIds,
+  }) {
+    return OfflineWikiPage(
+      id: id,
+      category: category ?? this.category,
+      title: title ?? this.title,
+      contentMd: contentMd ?? this.contentMd,
+      updatedAt: updatedAt ?? this.updatedAt,
+      tags: tags ?? this.tags,
+      linkedIds: linkedIds ?? this.linkedIds,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -540,6 +561,7 @@ class OfflineWikiPage {
         'content_md': contentMd,
         'updated_at': updatedAt.toIso8601String(),
         'tags': tags,
+        'linked_ids': linkedIds,
       };
 
   factory OfflineWikiPage.fromJson(Map<String, dynamic> json) {
@@ -551,6 +573,9 @@ class OfflineWikiPage {
       updatedAt: DateTime.tryParse(json['updated_at']?.toString() ?? '') ??
           DateTime.now(),
       tags: (json['tags'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+      linkedIds: (json['linked_ids'] as List<dynamic>? ?? const [])
           .map((e) => e.toString())
           .toList(),
     );

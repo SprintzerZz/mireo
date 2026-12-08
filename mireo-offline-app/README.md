@@ -26,8 +26,9 @@
      - `MethodChannel('com.mireo.offline/llm')`：针对 `256E-Q2-PV` 的硬件体检（16GB+ RAM / ≥24GB 存储 / ARM64 ABI / `/proc/cpuinfo` `i8mm`）；扫描并优先自动绑定本机 `Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf`、`qwen4-dflash2-q4.pack` 与 `mmproj-Qwen4-35B-A3B-Q8_0.gguf`（含 GGUF 魔数头校验）；托管启动/停止本机 `quanta_core` 或 `llama-server` 进程；一键唤起 Tarkh App。
      - `EventChannel('com.mireo.offline/llm_events')`：实时推送本机推理进程生命周期与日志。
    - **纯本地规则模式（零模型兜底）**：暂未启动模型时仍可离线运行本地记忆检索、12306 短信解析建行程与《民法典》租房霸王条款初审。
-3. **本机 Entity Wiki 记忆与离线工具**
-   - 全部聊天记录、个人 Wiki（本机 BM25 中英混合检索）、12306 行程与自定义 Agent 均仅存于本机存储。
+3. **本机 Entity Wiki 双向图谱、本机 Lint 与 Obsidian Vault 导出**
+   - 全部聊天记录、个人 Wiki（本机 BM25 + `[[标题]]` 双向关联 1-hop 召回）、12306 行程与自定义 Agent 均仅存于本机存储。
+   - 内置零模型 **本机 Wiki 体检（Lint）**（清理断链、补齐双向背链、检测重复笔记与过期行程）及 **一键导出标准 Obsidian Markdown Vault**（含 `index.md` 总目录、YAML Frontmatter 与 `[[wikilink]]` 关联块，支持写入 Android 本地 `MireoVault/` 目录或整库复制）。
 
 ## 快速接入 `256E-Q2-PV` 步骤
 

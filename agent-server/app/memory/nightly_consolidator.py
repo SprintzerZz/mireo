@@ -16,6 +16,7 @@ from app.memory.extractor import (
     extract_implicit_facts_llm,
     extract_implicit_facts_rules,
 )
+from app.memory.wiki_lint import run_wiki_lint
 from app.proactive.scheduler import ensure_user_policy, record_feedback_and_refine_policy
 
 logger = logging.getLogger(__name__)
@@ -29,6 +30,7 @@ class ConsolidationReport:
     conflicts_resolved: list[dict[str, Any]] = field(default_factory=list)
     conversations_compacted: int = 0
     feedback_processed: int = 0
+    lint_report: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -38,6 +40,7 @@ class ConsolidationReport:
             "conflicts_resolved": self.conflicts_resolved,
             "conversations_compacted": self.conversations_compacted,
             "feedback_processed": self.feedback_processed,
+            "lint_report": self.lint_report,
         }
 
 
@@ -126,6 +129,15 @@ async def consolidate_user_memory(
             )
         fb.processed = True
         report.feedback_processed += 1
+
+    # P0: Run L4 Wiki Lint (prunes broken links, repairs backlinks, archives stale trips, merges dup notes, flags conflicts)
+    lint = await run_wiki_lint(
+        db,
+        user_id=user_id,
+        settings=settings,
+        apply_fixes=True,
+    )
+    report.lint_report = lint.to_dict()
 
     report.wiki_pages_updated = len(updated_page_ids)
     policy.last_refined_at = utc_now()

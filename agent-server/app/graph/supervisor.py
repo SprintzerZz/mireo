@@ -132,8 +132,10 @@ async def _node_load_context(state: AgentGraphState, config: RunnableConfig) -> 
             "title": h.page.title,
             "summary": h.page.summary_md[:320],
             "facts": h.page.facts_json,
+            "linked_keys": list(getattr(h.page, "linked_keys", None) or []),
             "version": h.page.version,
             "score": h.score,
+            **({"via_link_from": h.via_link_from} if h.via_link_from is not None else {}),
         }
         for h in hits
     ]

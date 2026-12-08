@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS pa_entity_wiki (
     embedding       vector(1024),
     version         INT NOT NULL DEFAULT 1,
     source_tags     JSONB NOT NULL DEFAULT '[]'::jsonb,
+    linked_keys     JSONB NOT NULL DEFAULT '[]'::jsonb,
     importance      DOUBLE PRECISION NOT NULL DEFAULT 0.7,
     access_count    INT NOT NULL DEFAULT 0,
     last_accessed_at TIMESTAMPTZ,
