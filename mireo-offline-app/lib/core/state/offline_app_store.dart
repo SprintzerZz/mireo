@@ -11,7 +11,8 @@ import '../llm/tarkh_loopback_engine.dart';
 import '../memory/local_wiki_store.dart';
 import '../memory/local_wiki_vault_exporter.dart';
 import '../models/offline_models.dart';
-import '../tools/offline_contract_analyzer.dart';
+import '../orchestration/offline_orchestrator.dart';
+import '../orchestration/offline_sentinel_gate.dart';
 import '../tools/offline_sms_parser.dart';
 
 class OfflineAppStore extends ChangeNotifier {
@@ -27,6 +28,8 @@ class OfflineAppStore extends ChangeNotifier {
   static const String _kAgentsKey = 'mireo_offline_agents_v1';
   static const String _kMessagesKey = 'mireo_offline_messages_v1';
   static const String _kTripsKey = 'mireo_offline_trips_v1';
+  static const String _kApprovalsKey = 'mireo_offline_approvals_v1';
+  static const String _kAuditsKey = 'mireo_offline_sentinel_audits_v1';
 
   final LocalLlmEngine? _engineOverride;
   final AndroidLocalLlmBridge bridge;
@@ -57,6 +60,8 @@ class OfflineAppStore extends ChangeNotifier {
   List<OfflineAgent> agents = [];
   final Map<String, List<OfflineChatMessage>> roomMessages = {};
   List<OfflineTrip> trips = [];
+  List<OfflineApprovalRequest> pendingApprovals = [];
+  List<OfflineSentinelAuditEntry> sentinelAudits = [];
 
   LocalLlmEngine get activeEngine => _engineOverride ?? _loopbackEngine;
 
@@ -189,6 +194,8 @@ class OfflineAppStore extends ChangeNotifier {
     _loadAgents(prefs);
     _loadMessages(prefs);
     _loadTrips(prefs);
+    _loadApprovals(prefs);
+    _loadAudits(prefs);
 
     bridge.listenRuntimeEvents(_handleNativeBridgeEvent);
 
@@ -295,6 +302,65 @@ class OfflineAppStore extends ChangeNotifier {
             .toList();
       }
     } catch (_) {}
+  }
+
+  void _loadApprovals(SharedPreferences prefs) {
+    final raw = prefs.getString(_kApprovalsKey);
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        pendingApprovals = decoded
+            .whereType<Map>()
+            .map((m) =>
+                OfflineApprovalRequest.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+      }
+    } catch (_) {}
+  }
+
+  void _loadAudits(SharedPreferences prefs) {
+    final raw = prefs.getString(_kAuditsKey);
+    if (raw == null || raw.isEmpty) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        sentinelAudits = decoded
+            .whereType<Map>()
+            .map((m) => OfflineSentinelAuditEntry.fromJson(
+                Map<String, dynamic>.from(m)))
+            .toList();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _persistApprovals() async {
+    final trimmed = pendingApprovals.length > 30
+        ? pendingApprovals.sublist(0, 30)
+        : pendingApprovals;
+    await _prefs?.setString(
+      _kApprovalsKey,
+      jsonEncode(trimmed.map((a) => a.toJson()).toList()),
+    );
+  }
+
+  Future<void> _persistAudits() async {
+    final trimmed = sentinelAudits.length > 100
+        ? sentinelAudits.sublist(0, 100)
+        : sentinelAudits;
+    await _prefs?.setString(
+      _kAuditsKey,
+      jsonEncode(trimmed.map((a) => a.toJson()).toList()),
+    );
+  }
+
+  Future<void> _recordAudits(List<OfflineSentinelAuditEntry> entries) async {
+    if (entries.isEmpty) return;
+    sentinelAudits.insertAll(0, entries.reversed);
+    if (sentinelAudits.length > 100) {
+      sentinelAudits = sentinelAudits.sublist(0, 100);
+    }
+    await _persistAudits();
   }
 
   Future<void> _persistConfig() async {
@@ -728,6 +794,8 @@ class OfflineAppStore extends ChangeNotifier {
     final prefs = _prefs;
     roomMessages.clear();
     trips.clear();
+    pendingApprovals.clear();
+    sentinelAudits.clear();
     runtimeLogs.clear();
     agents = List<OfflineAgent>.from(defaultBuiltInAgents());
     if (prefs != null) {
@@ -735,9 +803,105 @@ class OfflineAppStore extends ChangeNotifier {
       await prefs.remove(_kMessagesKey);
       await prefs.remove(_kTripsKey);
       await prefs.remove(_kAgentsKey);
+      await prefs.remove(_kApprovalsKey);
+      await prefs.remove(_kAuditsKey);
       await wikiStore.load(prefs);
     }
     notifyListeners();
+  }
+
+  /// Resolves a local SentinelGate HITL approval card (`APPROVED` -> executes local action, `REJECTED` -> aborts).
+  Future<String> decideApproval(
+    String approvalId, {
+    required bool approve,
+  }) async {
+    final idx = pendingApprovals.indexWhere((a) => a.id == approvalId);
+    if (idx < 0) return '未找到对应的本地审批记录';
+    final current = pendingApprovals[idx];
+    if (current.status != 'PENDING') {
+      return '该审批已处理（${current.status}）';
+    }
+
+    final nextStatus = approve ? 'APPROVED' : 'REJECTED';
+    pendingApprovals[idx] = current.copyWith(status: nextStatus);
+    await _persistApprovals();
+
+    // Update the card status inside chat history
+    final room = messagesFor(current.roomKey);
+    for (var i = 0; i < room.length; i++) {
+      final m = room[i];
+      if (m.cards.any((c) => c.approvalId == approvalId)) {
+        room[i] = m.copyWith(
+          cards: m.cards
+              .map((c) => c.approvalId == approvalId
+                  ? c.copyWith(approvalStatus: nextStatus)
+                  : c)
+              .toList(),
+        );
+      }
+    }
+
+    await _recordAudits([
+      OfflineSentinelAuditEntry(
+        id: 'audit_${DateTime.now().microsecondsSinceEpoch}',
+        agentKey: current.agentKey,
+        actionName: current.actionType,
+        riskLevel: current.riskLevel,
+        decision: nextStatus,
+        reason: approve ? '用户在本机审批卡点击「批准并执行」' : '用户在本机审批卡点击「拒绝」',
+        targetSummary: current.summary,
+        createdAt: DateTime.now(),
+      ),
+    ]);
+
+    String resultText;
+    if (!approve) {
+      resultText = '已拒绝该敏感操作（${current.summary}），未对本机数据做任何修改。';
+    } else {
+      switch (current.actionType) {
+        case 'clear_trips':
+          final count = trips.length;
+          trips.clear();
+          await _persistTrips();
+          resultText = '审批通过，已清空本机 $count 条离线 12306 行程。';
+          break;
+        case 'clear_room_messages':
+          roomMessages[current.roomKey] = [];
+          await _persistMessages();
+          notifyListeners();
+          return '审批通过，已清空当前离线对话历史。';
+        case 'export_vault':
+          final res = await exportObsidianVault();
+          resultText = res['ok'] == true
+              ? '审批通过，已导出 Obsidian Vault（${res['files_written']} 个 Markdown 文件 → ${res['vault_dir']}）。'
+              : '审批通过，已生成 Obsidian Vault（${res['page_count']} 页 / ${res['trip_count']} 条行程）；${res['message'] ?? ''}';
+          break;
+        case 'purge_all_data':
+          await purgeAllLocalData();
+          return '审批通过，已彻底擦除本机全部聊天、离线记忆与行程数据。';
+        default:
+          resultText =
+              '已记录本人确认，但当前为纯离线 Air-Gap 环境，无法执行外部支付/转账/网络写操作，请手动在对应应用中操作。';
+      }
+    }
+
+    messagesFor(current.roomKey).add(
+      OfflineChatMessage(
+        id: 'appr_res_${DateTime.now().microsecondsSinceEpoch}',
+        role: 'assistant',
+        agentKey: current.agentKey,
+        content: resultText,
+        createdAt: DateTime.now(),
+        metrics: const InferenceMetrics(
+          engineLabel: '端侧 SentinelGate',
+          modelName: 'offline-sentinel-hitl',
+          usedRuleFallback: true,
+        ),
+      ),
+    );
+    await _persistMessages();
+    notifyListeners();
+    return resultText;
   }
 
   OfflineCard _tripToCard(OfflineTrip trip) {
@@ -770,9 +934,6 @@ class OfflineAppStore extends ChangeNotifier {
     final agent = findAgent(agentKey) ?? defaultBuiltInAgents().first;
     final list = messagesFor(agentKey);
 
-    // Quick local memory command: "记住：..."
-    final rememberMatch = RegExp(r'^(?:记住|帮我记住|记录记忆)[:：\s]+(.+)$').firstMatch(trimmed);
-
     list.add(
       OfflineChatMessage(
         id: 'u_${DateTime.now().microsecondsSinceEpoch}',
@@ -782,52 +943,67 @@ class OfflineAppStore extends ChangeNotifier {
       ),
     );
 
-    final preCards = <OfflineCard>[];
-    final toolNotes = <String>[];
+    // Run zero-LLM-overhead Single-Pass Multi-Agent Supervisor (Sentinel -> Handoff -> Kahn DAG Waves)
+    final outcome = await OfflineSupervisorOrchestrator.run(
+      currentAgent: agent,
+      allAgents: agents,
+      userText: trimmed,
+      wikiStore: wikiStore,
+      wikiMaxChars: engineConfig.isUsingQwen4Stream ? 700 : 1400,
+      callbacks: OfflineOrchestratorCallbacks(
+        saveRememberedFact: (fact) async {
+          if (_prefs == null) return;
+          final page = OfflineWikiPage(
+            id: 'wiki_note_${DateTime.now().millisecondsSinceEpoch}',
+            category: 'private_note',
+            title: fact.length > 18 ? '${fact.substring(0, 18)}…' : fact,
+            contentMd: fact,
+            tags: const ['手动记忆', '纯本地'],
+            updatedAt: DateTime.now(),
+          );
+          await wikiStore.upsert(_prefs!, page);
+        },
+        import12306Sms: (rawSms) => import12306Sms(rawSms),
+        getTrips: () => trips,
+        runWikiLint: () => runOfflineWikiLint(applyFixes: true),
+        tripToCard: _tripToCard,
+      ),
+    );
 
-    if (rememberMatch != null && _prefs != null) {
-      final fact = rememberMatch.group(1)!.trim();
-      final page = OfflineWikiPage(
-        id: 'wiki_note_${DateTime.now().millisecondsSinceEpoch}',
-        category: 'private_note',
-        title: fact.length > 18 ? '${fact.substring(0, 18)}…' : fact,
-        contentMd: fact,
-        tags: const ['手动记忆', '纯本地'],
-        updatedAt: DateTime.now(),
-      );
-      await wikiStore.upsert(_prefs!, page);
-      preCards.add(
-        OfflineCard(
-          cardType: 'memory_card',
-          title: '已写入本机离线记忆库',
-          severity: 'INFO',
-          summary: fact,
+    await _recordAudits(outcome.auditEntries);
+    if (outcome.pendingApproval != null) {
+      pendingApprovals.insert(0, outcome.pendingApproval!);
+      await _persistApprovals();
+    }
+
+    // Short-circuit immediately (0 LLM prefill cost!) when gated by Sentinel or Handoff
+    if (!outcome.requiresLlmSynthesis) {
+      list.add(
+        OfflineChatMessage(
+          id: 'a_${DateTime.now().microsecondsSinceEpoch}',
+          role: 'assistant',
+          agentKey: agentKey,
+          content: outcome.directReply ?? '',
+          cards: outcome.cards,
+          isStreaming: false,
+          orchestrationTrace: outcome.trace,
+          createdAt: DateTime.now(),
+          metrics: InferenceMetrics(
+            engineLabel: outcome.trace?.mode == 'handoff_guard'
+                ? '端侧权限守卫'
+                : '端侧 SentinelGate',
+            modelName: 'offline-orchestrator',
+            usedRuleFallback: true,
+          ),
         ),
       );
-      toolNotes.add('已将用户的记忆写入本机 Wiki：$fact');
+      await _persistMessages();
+      notifyListeners();
+      return;
     }
 
-    if (agent.capabilities.contains('sms_trip') &&
-        OfflineSmsParser.looksLike12306Sms(trimmed)) {
-      final trip = await import12306Sms(trimmed);
-      if (trip != null) {
-        preCards.add(_tripToCard(trip));
-        toolNotes.add(
-          '已本地解析 12306 行程：${trip.trainNo} ${trip.departStation}→${trip.arriveStation}，发车 ${trip.departTime}。',
-        );
-      }
-    }
-
-    if (agent.capabilities.contains('contract_audit') &&
-        OfflineContractAnalyzer.looksLikeContractAudit(trimmed)) {
-      final report = OfflineContractAnalyzer.analyze(trimmed);
-      preCards.add(report.toCard());
-      toolNotes.add(
-        report.findings.isEmpty
-            ? '离线合同规则扫描未发现典型霸王条款。'
-            : '离线合同规则命中 ${report.findings.length} 项风险：${report.findings.map((f) => f.title).join('；')}',
-      );
-    }
+    final preCards = outcome.cards;
+    final toolNotes = outcome.toolNotes;
 
     final assistantId = 'a_${DateTime.now().microsecondsSinceEpoch}';
     final assistantIndex = list.length;
@@ -839,6 +1015,7 @@ class OfflineAppStore extends ChangeNotifier {
         content: '',
         cards: preCards,
         isStreaming: true,
+        orchestrationTrace: outcome.trace,
         createdAt: DateTime.now(),
       ),
     );
@@ -862,6 +1039,7 @@ class OfflineAppStore extends ChangeNotifier {
         list[assistantIndex] = list[assistantIndex].copyWith(
           content: reply,
           isStreaming: false,
+          orchestrationTrace: outcome.trace,
           metrics: const InferenceMetrics(
             engineLabel: '纯本地规则引擎',
             modelName: 'zero-llm-rules',
@@ -885,21 +1063,21 @@ class OfflineAppStore extends ChangeNotifier {
         }
       }
 
-      // Build UTF-8 budgeted prompt window (only completed turns + budgeted Wiki RAG)
-      final wikiCtx = agent.capabilities.contains('local_wiki')
-          ? wikiStore.buildContextBlock(
-              trimmed,
-              maxChars: engineConfig.isUsingQwen4Stream ? 700 : 1400,
-            )
-          : '';
+      // Single-Pass LLM Synthesis: inject compressed DAG blackboard + Wiki RAG within UTF-8 budget
+      final blackboardBlock = outcome.blackboard.buildSynthesisContext(
+        maxChars: engineConfig.isUsingQwen4Stream ? 600 : 1200,
+      );
+      final combinedNotes = blackboardBlock.isNotEmpty
+          ? <String>[blackboardBlock]
+          : toolNotes;
       String sanitize(String input) =>
           engineConfig.maskPiiBeforePrompt ? AirGapGuard.maskPii(input) : input;
 
       final prior = list.sublist(0, assistantIndex - 1);
       final budgeted = MobileContextBudgetTrimmer.buildWindow(
         baseSystemPrompt: agent.systemPrompt,
-        wikiContext: wikiCtx,
-        toolNotes: toolNotes,
+        wikiContext: outcome.wikiContext,
+        toolNotes: combinedNotes,
         priorMessages: prior,
         currentUserPrompt: trimmed,
         budgetBytes: engineConfig.effectiveContextBudgetBytes,

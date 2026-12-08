@@ -25,10 +25,10 @@
 ```mermaid
 flowchart TD
     subgraph OfflineClient["手机纯离线本地形态 (mireo-offline-app · com.mireo.offline)"]
-        OfflineApp["Mireo 本地离线版\n零云端多智能体 / 本机 BM25 Wiki / 离线12306与合同初审"]
-        AirGap["AirGapGuard 回环锁 + 本地 PII 脱敏\n严格仅放行 127.0.0.1 / localhost"]
-        NativeBridge["Android 原生桥接 (LocalLlmBridgePlugin)\nRAM·i8mm 体检 / GGUF 校验 / quanta_core 进程托管"]
-        OnDeviceLLM["Tarkh v1.1.0 / llama-server (127.0.0.1:18099)\nQwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV + DFlash2"]
+        OfflineApp["Mireo 本地离线版\nSingle-Pass 多智能体 DAG 编排 / Handoff / 本地 SentinelGate / BM25 Wiki"]
+        AirGap["AirGapGuard 回环锁 (DIRECT 无代理) + 动态 UUID 令牌 + PII 脱敏\n严格仅放行 127.0.0.1 / localhost"]
+        NativeBridge["Android 原生桥接 (LocalLlmBridgePlugin + :inference NpuService)\n/proc/meminfo 动态专家缓存 / GGUF 头解析 / SAF SHA-256 导入"]
+        OnDeviceLLM["Tarkh v1.1.0 (18099) / Qwen4-Stream (18766 · CPU/Hexagon NPU/Adreno GPU)\nQwen4-35B-A3B 256E-Q2-PV + DFlash2 / UD-IQ2_M 双分片"]
     end
 
     subgraph Client["端云协同移动端 App (Flutter / Android)"]
@@ -141,6 +141,8 @@ flowchart TD
 - **统一端侧接口与 Android 原生优化（参考 `Qwen4-Android-Stream` 实测方案）**：
   - Flutter 层提供统一 `LocalLlmEngine` 与 `TarkhLoopbackEngine`（强制 `DIRECT` 无代理直连且禁重定向、动态会话 UUID 令牌、240s 移动端长 Prefill 超时、`/api/info` 加载态轮询、UTF-8 字节预算上下文窗口与 `context_full` 自动裁剪最早一轮历史重试、兼容 `bmoe.reset`）；
   - Kotlin/Java 原生桥接（`LocalLlmBridgePlugin` + `MobileMemoryPlanner` + `GgufMetadataInspector` + `SafModelImporter` + 独立 `:inference` 进程 `dev.qwen4.streamchat.NpuService`）支持实时 `/proc/meminfo` `MemAvailable` 动态专家缓存规划（预留 `2304 MiB` 防 LMK、上限 `5120 MiB`、低内存自动降级共享槽位）、`libcdsprpc.so` Hexagon NPU 输出投影与 Adreno Vulkan PLE 混合加速（失败自动回退 CPU）、Android 11+ SAF 多分片流式 SHA-256 导入、推理/导入期 `FLAG_KEEP_SCREEN_ON` 与切后台自动释放大内存进程；并附 `scripts/sync-qwen4-stream-libs.ps1` 按需同步预编译 arm64-v8a 与 HTP DSP 原生库。
+- **纯端侧 Single-Pass 多 Agent 编排、最小权限 Handoff 与本地 SentinelGate 闭环**：
+  - `mireo-offline-app` 内置纯 Dart 端侧编排引擎（`lib/core/orchestration/`：`OfflineDagScheduler` Kahn 拓扑波次 + 共享任务白板 `OfflineTaskBlackboard` + `OfflineSupervisorOrchestrator` + `OfflineSentinelGate`），多子 Agent 节点在本地波次并发执行后，仅调 **1 次**本地 35B 大模型做综合生成（兼顾手机 Prefill 耗时与功耗），并在气泡顶部展示 DAG 波次轨迹；专属空间越权时弹出 `agent_handoff_card` 一键转交续发，敏感变更触发 `approval_action_card` 本地 HITL 审批与审计日志。
 - **零模型离线工具兜底、Obsidian Vault 导出 & 后端免 Key 本地/USB-C 通道**：
   - 手机未启动大模型时自动降级为纯本地规则引擎（本机 BM25 + 1-hop 双向关联 Entity Wiki 检索、本机零模型 Wiki Lint 体检、离线 12306 短信解析建行程、《民法典》租房霸王条款初审）；
   - 支持将本机 Wiki 与离线行程一键导出为标准 **Obsidian Markdown Vault**（含 `index.md` 总目录、YAML Frontmatter、`[[wikilink]]` 双向链接与 `trips/12306_trips.md`，支持 Android 本地目录写入与剪贴板复制）；
@@ -157,7 +159,8 @@ flowchart TD
 | **动态工具生态** | MCP (Model Context Protocol: HTTP / SSE / Stdio) | 热插拔工具连接池、JSON Schema 自动转换与 L3 HITL 安全兜底 |
 | **数据存储与检索** | PostgreSQL 16 (`pgvector`) / SQLite (`aiosqlite`) / SQLAlchemy 2.0 | 业务数据、Entity Wiki 语义检索、Checkpointer 与动态 MCP 配置表 |
 | **缓存与集群协同** | Redis 7 / APScheduler | 跨节点 WS & MCP Pub/Sub、Lua 分布式锁、原子令牌桶限流 |
-| **手机纯离线推理** | Tarkh v1.1.0 (`quanta_core`) / `llama.cpp` / `Qwen4-35B-A3B 256E-Q2-PV` | 零剪枝 256 专家端侧推理、Air-Gap 回环锁、Android 原生硬件与 GGUF 桥接 |
+| **手机纯离线推理** | Tarkh v1.1.0 (`quanta_core`) / `Qwen4-Android-Stream` (BigMoeOnEdge + Hexagon HTP + Adreno Vulkan) | 256E-Q2-PV 与 UD-IQ2_M 双引擎、`/proc/meminfo` 动态专家缓存、`:inference` NPU 隔离进程与 SAF 导入 |
+| **端侧多 Agent 编排** | 纯 Dart Single-Pass 编排引擎 (`lib/core/orchestration/`) | Kahn 拓扑 DAG 波次、共享白板、最小权限 Handoff 卡片与本地 SentinelGate HITL 审批审计 |
 | **移动端客户端** | Flutter (Dart 3) / Android Accessibility & NotificationListener | `agent-app`（端云版）、`mireo-offline-app`（本地离线版）、`anyujia-app`（联动端） |
 | **外部联动生态** | `anyujia`（安寓家）开放平台 | OAuth 2.0 PKCE、四维只读 Open API、Outbox 签名 Webhook、DeepLink |
 
@@ -171,7 +174,7 @@ flowchart TD
 | **Phase 2** | **`anyujia` 联动与法律风控** | `anyujia` OAuth 2.0 PKCE 授权与自动刷新、四维只读证据包与《民法典》规则冲突比对、1 房东 N 房源证据隔离与人工核实闭环、HMAC 签名 Webhook 预警 | 已完成 |
 | **Phase 3** | **四层记忆、长手与安全护栏** | L1~L4 实体 Wiki 记忆 + Hybrid 混合检索 + 动态 Token 预算、自定义专属 Agent 中心、跨 Agent 显式 Handoff 卡、`SentinelGate` L0~L3 门禁与 Android 双向长手 RPC | 已完成 |
 | **Phase 4** | **集群扩展、DAG 与 MCP 热插拔** | PG/Redis 外部化 Checkpointer、Redis Pub/Sub 跨节点总线与 Lua 分布式锁/令牌桶、DAG 依赖感知波次调度、DB 动态 MCP 热插拔 + 集群同步 + 未定级 L3 兜底 | 已完成 |
-| **Phase 4.5** | **手机纯离线本地版与 `256E-Q2-PV` 接入** | 独立 `mireo-offline-app`（Air-Gap 回环锁 + Android 原生硬件/GGUF 桥接 + 本机 BM25 Wiki 与离线工具 + 默认接入 `Qwen4-35B-A3B 256E-Q2-PV`）、`agent-server` 免 Key 本地 Tarkh/USB-C 推理接口 | 已完成 |
+| **Phase 4.5** | **手机纯离线本地版、端侧编排与异构优化** | 独立 `mireo-offline-app`（Air-Gap 无代理回环锁 + 纯 Dart Single-Pass DAG 编排/Handoff/本地 SentinelGate + `/proc/meminfo` 动态专家缓存 + `:inference` Hexagon NPU / Adreno GPU 混合服务 + SAF SHA-256 导入 + 240s 长 Prefill 与 `context_full` 自恢复 + 本机 Wiki Lint/Obsidian Vault 导出）、`agent-server` 免 Key 本地 Tarkh/Stream 接口与动态内存规划 | 已完成 |
 | **Phase 5** | **多模态与生态开放演进** | 拍照合同 OCR / 微信聊天截图多模态取证、Langfuse / OpenTelemetry 生产级全链路可观测、自动化回归评测看板与更多生活/效率 MCP 插件市场 | 规划中 |
 
 ---
@@ -197,12 +200,15 @@ mireo/
 │   ├── evals/                   # 离线评测与性能基准脚本
 │   └── tests/                   # 端到端与模块自动化测试套件（含 test_local_llm.py）
 ├── agent-app/                   # Mireo 端云版 Flutter 客户端（含 Android 长手原生桥接）
-├── mireo-offline-app/           # Mireo 本地离线版 Flutter 客户端（com.mireo.offline，默认接入 256E-Q2-PV）
-│   ├── android/.../LocalLlmBridgePlugin.kt  # Android 原生 RAM/i8mm 体检、GGUF 校验与进程托管桥接
-│   ├── lib/core/llm/            # AirGapGuard / LocalLlmEngine / TarkhLoopbackEngine / AndroidLocalLlmBridge
-│   ├── lib/core/memory/         # 本机 BM25 Entity Wiki 存储与检索
+├── mireo-offline-app/           # Mireo 本地离线版 Flutter 客户端（com.mireo.offline，默认接入 256E-Q2-PV，兼容 Qwen4-Stream）
+│   ├── android/.../java/dev/qwen4/streamchat/NpuService.java  # 独立 :inference 进程（ABI 兼容 libqwen4-service.so / libcdsprpc.so）
+│   ├── android/.../kotlin/com/mireo/offline/                  # LocalLlmBridgePlugin / MobileMemoryPlanner / GgufMetadataInspector / SafModelImporter / NpuServiceConnection
+│   ├── scripts/sync-qwen4-stream-libs.ps1                     # 按需同步 Qwen4-Android-Stream arm64-v8a 与 Hexagon DSP 原生库
+│   ├── lib/core/llm/            # AirGapGuard / DirectHttpClient / LocalLlmEngine / TarkhLoopbackEngine / AndroidLocalLlmBridge
+│   ├── lib/core/orchestration/  # OfflineDagScheduler / OfflineTaskBlackboard / OfflineSupervisorOrchestrator / OfflineSentinelGate
+│   ├── lib/core/memory/         # 本机 BM25 + 1-hop Entity Wiki、零模型 Lint 与 Obsidian Vault 导出
 │   ├── lib/core/tools/          # 离线 12306 短信解析 & 《民法典》租房合同初审规则引擎
-│   └── lib/features/            # 本地总管 / 离线流式对话 / 离线记忆与行程 / 端侧 256E-Q2-PV 模型与隐私保险箱
+│   └── lib/features/            # 本地总管 / 离线 DAG 流式对话 / 离线记忆与行程 / 端侧模型、动态内存预算与隐私保险箱
 └── anyujia-app/                 # anyujia（安寓家）Flutter 联动客户端
 ```
 
@@ -263,10 +269,13 @@ DELETE /api/v1/mcp/servers/{server_name}
 # 查看 Qwen4-35B-A3B Tarkh 移动端量化档位矩阵（默认 256E-Q2-PV）
 GET  /api/v1/local-llm/profiles
 
-# 按手机 RAM / 存储 / ABI / i8mm 评估 256E-Q2-PV 适配度与推荐档位
+# 按手机 RAM / 存储 / ABI / i8mm / NPU / Vulkan 评估推荐档位与加速后端
 POST /api/v1/local-llm/recommend
 
-# 查看当前推理路由状态 / 探测 127.0.0.1:18099 / 运行时热切换 cloud <-> local_tarkh
+# 按实时 MemAvailable 计算动态 MoE 专家缓存、ubatch 与 two-wave I/O 预算
+POST /api/v1/local-llm/memory-plan
+
+# 查看当前推理路由状态 / 探测 127.0.0.1:18099(或 18766) / 运行时热切换 cloud <-> local_tarkh
 GET  /api/v1/local-llm/status?check_live=true
 POST /api/v1/local-llm/probe
 PUT  /api/v1/local-llm/runtime
@@ -282,12 +291,16 @@ flutter pub get
 flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000
 ```
 
-#### Mireo 本地离线版（`mireo-offline-app`，默认接入 `256E-Q2-PV`）
+#### Mireo 本地离线版（`mireo-offline-app`，默认接入 `256E-Q2-PV`，支持 `Qwen4-Stream` 异构加速）
 详见 [mireo-offline-app/README.md](mireo-offline-app/README.md)：
 ```powershell
 cd mireo-offline-app
 flutter pub get
 flutter build apk --debug
+
+# 可选：按需同步 Qwen4-Android-Stream 预编译 arm64-v8a 与 Hexagon HTP DSP 原生库，构建内置引擎 APK
+.\scripts\sync-qwen4-stream-libs.ps1
+flutter build apk --release --target-platform android-arm64
 ```
 配合手机端 **Tarkh (`v1.1.0`)** 或 Termux 启动 `Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf`（放入手机 `内部存储/Tarkh/models/`）：
 ```bash

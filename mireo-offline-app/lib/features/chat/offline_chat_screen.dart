@@ -9,10 +9,12 @@ class OfflineChatScreen extends StatefulWidget {
     super.key,
     required this.store,
     required this.agentKey,
+    this.initialPrompt,
   });
 
   final OfflineAppStore store;
   final String agentKey;
+  final String? initialPrompt;
 
   @override
   State<OfflineChatScreen> createState() => _OfflineChatScreenState();
@@ -21,6 +23,17 @@ class OfflineChatScreen extends StatefulWidget {
 class _OfflineChatScreenState extends State<OfflineChatScreen> {
   final TextEditingController _inputCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    final autoPrompt = widget.initialPrompt?.trim();
+    if (autoPrompt != null && autoPrompt.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _send(autoPrompt);
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -48,6 +61,96 @@ class _OfflineChatScreenState extends State<OfflineChatScreen> {
     _scrollToBottom();
     await widget.store.sendMessage(agentKey: widget.agentKey, text: text);
     _scrollToBottom();
+  }
+
+  Future<void> _handleHandoff(String targetAgentKey, String originalPrompt) async {
+    if (!mounted) return;
+    await Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => AnimatedBuilder(
+          animation: widget.store,
+          builder: (_, __) => OfflineChatScreen(
+            store: widget.store,
+            agentKey: targetAgentKey,
+            initialPrompt: originalPrompt,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _handleApproval(String approvalId, bool approve) async {
+    final msg = await widget.store.decideApproval(approvalId, approve: approve);
+    if (!mounted) return;
+    _scrollToBottom();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _showAuditSheet() async {
+    final audits = widget.store.sentinelAudits;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.shield_outlined, size: 20),
+                  const SizedBox(width: 8),
+                  Text(
+                    '端侧 SentinelGate 安全审计（最近 ${audits.length} 条）',
+                    style: Theme.of(ctx)
+                        .textTheme
+                        .titleSmall
+                        ?.copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              if (audits.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: Text('暂无审计记录（全部记录仅保存在本机）。'),
+                )
+              else
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 340),
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: audits.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (_, i) {
+                      final a = audits[i];
+                      return ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          '${a.riskLevel} · ${a.decision} · ${a.actionName}',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        subtitle: Text(
+                          '${a.reason}\n${a.targetSummary}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _showSmsSheet() async {
@@ -130,7 +233,7 @@ class _OfflineChatScreenState extends State<OfflineChatScreen> {
           children: [
             Text(agent.name),
             Text(
-              widget.store.engineConfig.mode.label,
+              '${widget.store.engineConfig.mode.label} · 端侧 DAG 编排',
               style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: cs.onSurfaceVariant,
                   ),
@@ -138,6 +241,11 @@ class _OfflineChatScreenState extends State<OfflineChatScreen> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: '端侧 SentinelGate 安全审计日志',
+            onPressed: _showAuditSheet,
+            icon: const Icon(Icons.shield_outlined),
+          ),
           if (agent.capabilities.contains('sms_trip'))
             IconButton(
               tooltip: '离线解析 12306 短信',
@@ -212,7 +320,7 @@ class _OfflineChatScreenState extends State<OfflineChatScreen> {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            '你的输入、记忆与合同原文均仅在手机本机处理。默认接入 127.0.0.1:18099 的 Qwen4-35B-A3B 256E-Q2-PV（零剪枝满血版），未启动模型时自动走本地规则引擎。',
+                            '内置端侧 Single-Pass 多 Agent DAG 波次编排、共享白板、最小权限 Handoff 守卫与 SentinelGate 本地审批闭环；默认接入 127.0.0.1:18099 的 Qwen4-35B 256E-Q2-PV（无模型时同样完整运行离线编排）。',
                             textAlign: TextAlign.center,
                             style: Theme.of(context)
                                 .textTheme
@@ -223,15 +331,17 @@ class _OfflineChatScreenState extends State<OfflineChatScreen> {
                       ),
                     ),
                   )
-                  : ListView.builder(
-                      controller: _scrollCtrl,
-                      padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
-                      itemCount: messages.length,
-                      itemBuilder: (_, idx) => _OfflineBubble(
-                        msg: messages[idx],
-                        liveStatus: widget.store.liveInferenceStatus,
-                      ),
+                : ListView.builder(
+                    controller: _scrollCtrl,
+                    padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+                    itemCount: messages.length,
+                    itemBuilder: (_, idx) => _OfflineBubble(
+                      msg: messages[idx],
+                      liveStatus: widget.store.liveInferenceStatus,
+                      onHandoff: _handleHandoff,
+                      onDecideApproval: _handleApproval,
                     ),
+                  ),
           ),
           Container(
             decoration: BoxDecoration(
@@ -284,16 +394,22 @@ class _OfflineBubble extends StatelessWidget {
   const _OfflineBubble({
     required this.msg,
     this.liveStatus = '',
+    required this.onHandoff,
+    required this.onDecideApproval,
   });
 
   final OfflineChatMessage msg;
   final String liveStatus;
+  final Future<void> Function(String targetAgentKey, String originalPrompt)
+      onHandoff;
+  final Future<void> Function(String approvalId, bool approve) onDecideApproval;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final isUser = msg.role == 'user';
     final metrics = msg.metrics;
+    final trace = msg.orchestrationTrace;
 
     return Align(
       alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
@@ -309,8 +425,17 @@ class _OfflineBubble extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (!isUser && trace != null && trace.steps.isNotEmpty) ...[
+              _OrchestrationTraceStrip(trace: trace),
+              const SizedBox(height: 8),
+            ],
             if (msg.cards.isNotEmpty) ...[
-              for (final card in msg.cards) _OfflineCardBox(card: card),
+              for (final card in msg.cards)
+                _OfflineCardBox(
+                  card: card,
+                  onHandoff: onHandoff,
+                  onDecideApproval: onDecideApproval,
+                ),
               const SizedBox(height: 8),
             ],
             if (msg.content.isNotEmpty)
@@ -374,6 +499,89 @@ class _OfflineBubble extends StatelessWidget {
   }
 }
 
+class _OrchestrationTraceStrip extends StatelessWidget {
+  const _OrchestrationTraceStrip({required this.trace});
+
+  final OfflineOrchestrationTrace trace;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final headerLabel = switch (trace.mode) {
+      'handoff_guard' => '最小权限 Handoff 守卫',
+      'sentinel_gate' => 'SentinelGate 安全门禁 (${trace.sentinelDecision})',
+      _ => '端侧 DAG 编排 · ${trace.waveCount} 波次 (${trace.totalMs}ms)',
+    };
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withAlpha(130),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.account_tree_outlined, size: 14, color: cs.primary),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  headerLabel,
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        color: cs.primary,
+                      ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            children: [
+              for (final step in trace.steps)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: cs.surface,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: cs.outlineVariant),
+                  ),
+                  child: Text(
+                    'W${step.waveIndex} ${step.agentName} ${_statusGlyph(step.status)}',
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          fontSize: 11,
+                          color: cs.onSurface,
+                        ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _statusGlyph(String status) {
+    switch (status) {
+      case 'completed':
+        return '✓';
+      case 'waiting_approval':
+        return '⏳';
+      case 'denied':
+        return '⛔';
+      case 'degraded':
+        return '↪';
+      default:
+        return '!';
+    }
+  }
+}
+
 class _MetricChip extends StatelessWidget {
   const _MetricChip({required this.label});
 
@@ -400,20 +608,37 @@ class _MetricChip extends StatelessWidget {
 }
 
 class _OfflineCardBox extends StatelessWidget {
-  const _OfflineCardBox({required this.card});
+  const _OfflineCardBox({
+    required this.card,
+    required this.onHandoff,
+    required this.onDecideApproval,
+  });
 
   final OfflineCard card;
+  final Future<void> Function(String targetAgentKey, String originalPrompt)
+      onHandoff;
+  final Future<void> Function(String approvalId, bool approve) onDecideApproval;
 
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final isHigh = card.severity == 'HIGH';
+    final isCritOrHigh =
+        card.severity == 'CRITICAL' || card.severity == 'HIGH';
     final isMed = card.severity == 'MEDIUM';
-    final accent = isHigh
+    final accent = isCritOrHigh
         ? const Color(0xFFB91C1C)
         : isMed
             ? const Color(0xFFB45309)
             : cs.primary;
+
+    final icon = switch (card.cardType) {
+      'trip_card' => Icons.train_rounded,
+      'legal_risk_card' => Icons.gavel_rounded,
+      'agent_handoff_card' => Icons.swap_horiz_rounded,
+      'approval_action_card' => Icons.verified_user_outlined,
+      'sentinel_deny_card' => Icons.gpp_bad_outlined,
+      _ => Icons.bookmark_added_outlined,
+    };
 
     return Container(
       width: double.infinity,
@@ -429,15 +654,7 @@ class _OfflineCardBox extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(
-                card.cardType == 'trip_card'
-                    ? Icons.train_rounded
-                    : card.cardType == 'legal_risk_card'
-                        ? Icons.gavel_rounded
-                        : Icons.bookmark_added_outlined,
-                size: 16,
-                color: accent,
-              ),
+              Icon(icon, size: 16, color: accent),
               const SizedBox(width: 6),
               Expanded(
                 child: Text(
@@ -463,6 +680,50 @@ class _OfflineCardBox extends StatelessWidget {
               '• $item',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(height: 1.4),
             ),
+          ],
+          if (card.actionType == 'handoff' &&
+              card.targetAgentKey != null &&
+              card.originalPrompt != null) ...[
+            const SizedBox(height: 8),
+            FilledButton.tonalIcon(
+              onPressed: () =>
+                  onHandoff(card.targetAgentKey!, card.originalPrompt!),
+              icon: const Icon(Icons.arrow_forward_rounded, size: 16),
+              label: Text(
+                '一键转交「${card.targetAgentName ?? card.targetAgentKey}」并续发',
+              ),
+            ),
+          ],
+          if (card.actionType == 'approval' && card.approvalId != null) ...[
+            const SizedBox(height: 8),
+            if (card.approvalStatus == 'PENDING')
+              Row(
+                children: [
+                  FilledButton.icon(
+                    onPressed: () => onDecideApproval(card.approvalId!, true),
+                    icon: const Icon(Icons.check_rounded, size: 16),
+                    label: const Text('批准并执行'),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: () => onDecideApproval(card.approvalId!, false),
+                    icon: const Icon(Icons.close_rounded, size: 16),
+                    label: const Text('拒绝'),
+                  ),
+                ],
+              )
+            else
+              Text(
+                card.approvalStatus == 'APPROVED'
+                    ? '状态：已批准并在本机执行完成'
+                    : '状态：已拒绝，未修改本机数据',
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: card.approvalStatus == 'APPROVED'
+                          ? cs.primary
+                          : cs.onSurfaceVariant,
+                    ),
+              ),
           ],
         ],
       ),

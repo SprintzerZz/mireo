@@ -27,7 +27,11 @@
    - **Android 11+ SAF 免权限多分片导入与 SHA-256 原子校验**：通过 `ACTION_OPEN_DOCUMENT` 支持单文件或 `UD-IQ2_M` 双分片导入，1 MiB 流式复制至 `.partial` 实时校验 SHA-256 与 GGUF 元数据后原子改名落盘。
    - **移动端长 Prefill 防超时与 `context_full` 无感恢复**：默认 240s 预填充超时（覆盖 2K 上下文真机预填充耗时），按 UTF-8 字节预算只带入已完成轮次，遇引擎返回 `context_full` 时自动裁剪最早一轮历史并重试；推理与大模型导入期间自动开启 `FLAG_KEEP_SCREEN_ON`。
    - **纯本地规则模式（零模型兜底）**：暂未启动模型时仍可离线运行本地记忆检索、12306 短信解析建行程与《民法典》租房霸王条款初审。
-3. **本机 Entity Wiki 双向图谱、本机 Lint 与 Obsidian Vault 导出**
+3. **纯端侧 Single-Pass 多 Agent 编排引擎（`lib/core/orchestration/`）**
+   - **零耗时确定性 DAG 波次调度（`OfflineDagScheduler`）**：按槽位缺口与上游实体指代（如「审合同 + 查那套房所在城市的行程」「记住偏好 + 结合记忆审查」）自动建边，基于 Kahn 拓扑排序分波次并发执行（含环路检测与上游依赖门禁），结果写入共享 `OfflineTaskBlackboard`，最终仅触发 **1 次**本地 35B LLM 综合生成（Single-Pass Synthesis），避免手机端多轮串行 Prefill 延迟与发热；对话气泡顶部可视化展示 DAG 波次轨迹。
+   - **最小权限边界与显式 Handoff 交互卡**：在「离线行程秘书」等专属空间收到跨领域请求时绝不静默越权，自动渲染可点击的 `agent_handoff_card` 一键转交至目标专属 Agent 并自动续发。
+   - **本地 `OfflineSentinelGate`（L0~L3 分级审批闭环与审计）**：含混淆字符归一化检测，对显式高危禁令直接 `DENY` 拦截，对本机敏感变更（清空行程/对话、批量导出 Obsidian Vault、彻底擦除数据等）生成交互式 `approval_action_card` 审批卡，经本人确认后执行并记录本机审计日志。
+4. **本机 Entity Wiki 双向图谱、本机 Lint 与 Obsidian Vault 导出**
    - 全部聊天记录、个人 Wiki（本机 BM25 + `[[标题]]` 双向关联 1-hop 召回）、12306 行程与自定义 Agent 均仅存于本机存储。
    - 内置零模型 **本机 Wiki 体检（Lint）**（清理断链、补齐双向背链、检测重复笔记与过期行程）及 **一键导出标准 Obsidian Markdown Vault**（含 `index.md` 总目录、YAML Frontmatter 与 `[[wikilink]]` 关联块，支持写入 Android 本地 `MireoVault/` 目录或整库复制）。
 

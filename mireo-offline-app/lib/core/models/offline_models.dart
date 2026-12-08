@@ -708,6 +708,103 @@ class OfflineAgent {
   }
 }
 
+class OfflineOrchestrationStep {
+  const OfflineOrchestrationStep({
+    required this.taskId,
+    required this.agentKey,
+    required this.agentName,
+    required this.toolAction,
+    required this.waveIndex,
+    required this.status,
+    this.dependsOn = const [],
+    this.summary = '',
+    this.elapsedMs = 0,
+  });
+
+  final String taskId;
+  final String agentKey;
+  final String agentName;
+  final String toolAction;
+  final int waveIndex;
+  final String status; // completed | degraded | waiting_approval | denied | failed
+  final List<String> dependsOn;
+  final String summary;
+  final int elapsedMs;
+
+  Map<String, dynamic> toJson() => {
+        'task_id': taskId,
+        'agent_key': agentKey,
+        'agent_name': agentName,
+        'tool_action': toolAction,
+        'wave_index': waveIndex,
+        'status': status,
+        'depends_on': dependsOn,
+        'summary': summary,
+        'elapsed_ms': elapsedMs,
+      };
+
+  factory OfflineOrchestrationStep.fromJson(Map<String, dynamic> json) {
+    return OfflineOrchestrationStep(
+      taskId: json['task_id']?.toString() ?? '',
+      agentKey: json['agent_key']?.toString() ?? '',
+      agentName: json['agent_name']?.toString() ?? '',
+      toolAction: json['tool_action']?.toString() ?? '',
+      waveIndex: (json['wave_index'] as num?)?.toInt() ?? 0,
+      status: json['status']?.toString() ?? 'completed',
+      dependsOn: (json['depends_on'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+      summary: json['summary']?.toString() ?? '',
+      elapsedMs: (json['elapsed_ms'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
+class OfflineOrchestrationTrace {
+  const OfflineOrchestrationTrace({
+    required this.mode, // dag_single_pass | handoff_guard | sentinel_gate
+    required this.waveCount,
+    required this.steps,
+    this.sharedFactKeys = const [],
+    this.sentinelDecision = 'ALLOW',
+    this.totalMs = 0,
+  });
+
+  final String mode;
+  final int waveCount;
+  final List<OfflineOrchestrationStep> steps;
+  final List<String> sharedFactKeys;
+  final String sentinelDecision;
+  final int totalMs;
+
+  Map<String, dynamic> toJson() => {
+        'mode': mode,
+        'wave_count': waveCount,
+        'steps': steps.map((s) => s.toJson()).toList(),
+        'shared_fact_keys': sharedFactKeys,
+        'sentinel_decision': sentinelDecision,
+        'total_ms': totalMs,
+      };
+
+  factory OfflineOrchestrationTrace.fromJson(Map<String, dynamic> json) {
+    final rawSteps = json['steps'] as List<dynamic>? ?? const [];
+    return OfflineOrchestrationTrace(
+      mode: json['mode']?.toString() ?? 'dag_single_pass',
+      waveCount: (json['wave_count'] as num?)?.toInt() ?? 0,
+      steps: rawSteps
+          .whereType<Map>()
+          .map((m) =>
+              OfflineOrchestrationStep.fromJson(Map<String, dynamic>.from(m)))
+          .toList(),
+      sharedFactKeys: (json['shared_fact_keys'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+      sentinelDecision: json['sentinel_decision']?.toString() ?? 'ALLOW',
+      totalMs: (json['total_ms'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class OfflineCard {
   const OfflineCard({
     required this.cardType,
@@ -715,13 +812,49 @@ class OfflineCard {
     required this.severity,
     required this.summary,
     this.items = const [],
+    this.actionType = 'none', // none | handoff | approval
+    this.targetAgentKey,
+    this.targetAgentName,
+    this.originalPrompt,
+    this.approvalId,
+    this.approvalStatus, // PENDING | APPROVED | REJECTED
+    this.riskLevel,
   });
 
-  final String cardType; // trip_card | legal_risk_card | memory_card | info_card
+  final String cardType; // trip_card | legal_risk_card | memory_card | agent_handoff_card | approval_action_card | sentinel_deny_card | info_card
   final String title;
-  final String severity; // INFO | LOW | MEDIUM | HIGH
+  final String severity; // INFO | LOW | MEDIUM | HIGH | CRITICAL
   final String summary;
   final List<String> items;
+  final String actionType;
+  final String? targetAgentKey;
+  final String? targetAgentName;
+  final String? originalPrompt;
+  final String? approvalId;
+  final String? approvalStatus;
+  final String? riskLevel;
+
+  OfflineCard copyWith({
+    String? severity,
+    String? summary,
+    List<String>? items,
+    String? approvalStatus,
+  }) {
+    return OfflineCard(
+      cardType: cardType,
+      title: title,
+      severity: severity ?? this.severity,
+      summary: summary ?? this.summary,
+      items: items ?? this.items,
+      actionType: actionType,
+      targetAgentKey: targetAgentKey,
+      targetAgentName: targetAgentName,
+      originalPrompt: originalPrompt,
+      approvalId: approvalId,
+      approvalStatus: approvalStatus ?? this.approvalStatus,
+      riskLevel: riskLevel,
+    );
+  }
 
   Map<String, dynamic> toJson() => {
         'card_type': cardType,
@@ -729,6 +862,13 @@ class OfflineCard {
         'severity': severity,
         'summary': summary,
         'items': items,
+        if (actionType != 'none') 'action_type': actionType,
+        if (targetAgentKey != null) 'target_agent_key': targetAgentKey,
+        if (targetAgentName != null) 'target_agent_name': targetAgentName,
+        if (originalPrompt != null) 'original_prompt': originalPrompt,
+        if (approvalId != null) 'approval_id': approvalId,
+        if (approvalStatus != null) 'approval_status': approvalStatus,
+        if (riskLevel != null) 'risk_level': riskLevel,
       };
 
   factory OfflineCard.fromJson(Map<String, dynamic> json) {
@@ -740,6 +880,13 @@ class OfflineCard {
       items: (json['items'] as List<dynamic>? ?? const [])
           .map((e) => e.toString())
           .toList(),
+      actionType: json['action_type']?.toString() ?? 'none',
+      targetAgentKey: json['target_agent_key']?.toString(),
+      targetAgentName: json['target_agent_name']?.toString(),
+      originalPrompt: json['original_prompt']?.toString(),
+      approvalId: json['approval_id']?.toString(),
+      approvalStatus: json['approval_status']?.toString(),
+      riskLevel: json['risk_level']?.toString(),
     );
   }
 }
@@ -828,6 +975,7 @@ class OfflineChatMessage {
     this.cards = const [],
     this.isStreaming = false,
     this.metrics,
+    this.orchestrationTrace,
     this.error,
   });
 
@@ -839,6 +987,7 @@ class OfflineChatMessage {
   final List<OfflineCard> cards;
   final bool isStreaming;
   final InferenceMetrics? metrics;
+  final OfflineOrchestrationTrace? orchestrationTrace;
   final String? error;
 
   OfflineChatMessage copyWith({
@@ -846,6 +995,7 @@ class OfflineChatMessage {
     List<OfflineCard>? cards,
     bool? isStreaming,
     InferenceMetrics? metrics,
+    OfflineOrchestrationTrace? orchestrationTrace,
     String? error,
   }) {
     return OfflineChatMessage(
@@ -857,6 +1007,7 @@ class OfflineChatMessage {
       cards: cards ?? this.cards,
       isStreaming: isStreaming ?? this.isStreaming,
       metrics: metrics ?? this.metrics,
+      orchestrationTrace: orchestrationTrace ?? this.orchestrationTrace,
       error: error,
     );
   }
@@ -869,6 +1020,8 @@ class OfflineChatMessage {
         'agent_key': agentKey,
         'cards': cards.map((c) => c.toJson()).toList(),
         if (metrics != null) 'metrics': metrics!.toJson(),
+        if (orchestrationTrace != null)
+          'orchestration_trace': orchestrationTrace!.toJson(),
         if (error != null) 'error': error,
       };
 
@@ -887,6 +1040,11 @@ class OfflineChatMessage {
           .toList(),
       metrics: json['metrics'] is Map<String, dynamic>
           ? InferenceMetrics.fromJson(json['metrics'] as Map<String, dynamic>)
+          : null,
+      orchestrationTrace: json['orchestration_trace'] is Map
+          ? OfflineOrchestrationTrace.fromJson(
+              Map<String, dynamic>.from(json['orchestration_trace'] as Map),
+            )
           : null,
       error: json['error']?.toString(),
     );
