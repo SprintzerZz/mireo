@@ -63,6 +63,75 @@ class AndroidLocalLlmBridge {
     return {'exists': false, 'error': 'UNKNOWN'};
   }
 
+  Future<MobileMemoryBudgetPlan?> planMemoryBudget({
+    String? modelPath,
+    required OfflineAcceleratorMode acceleratorMode,
+    int cacheCapMib = 5120,
+    int fallbackDenseMib = 2200,
+  }) async {
+    if (!isAndroid) return null;
+    try {
+      final raw = await _method.invokeMethod<dynamic>('planMemoryBudget', {
+        if (modelPath != null && modelPath.isNotEmpty) 'model_path': modelPath,
+        'accelerator_mode': acceleratorMode.id,
+        'cache_cap_mib': cacheCapMib,
+        'fallback_dense_mib': fallbackDenseMib,
+      });
+      if (raw is Map) {
+        return MobileMemoryBudgetPlan.fromMap(Map<String, dynamic>.from(raw));
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  Future<Map<String, dynamic>> importModelFiles({
+    bool verifyKnownSha256 = true,
+  }) async {
+    if (!isAndroid) {
+      return {
+        'ok': false,
+        'message': 'SAF 多分片安全导入仅在 Android 真机可用。',
+      };
+    }
+    try {
+      final raw = await _method.invokeMethod<dynamic>('importModelFiles', {
+        'verify_known_sha256': verifyKnownSha256,
+      });
+      if (raw is Map) return Map<String, dynamic>.from(raw);
+    } catch (e) {
+      return {'ok': false, 'message': '导入失败：$e'};
+    }
+    return {'ok': false, 'message': '导入返回空结果'};
+  }
+
+  Future<bool> cancelModelImport() async {
+    if (!isAndroid) return true;
+    try {
+      final raw = await _method.invokeMethod<dynamic>('cancelModelImport');
+      return raw is Map && raw['ok'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> setKeepScreenOn(bool enabled) async {
+    if (!isAndroid) return;
+    try {
+      await _method.invokeMethod<dynamic>('setKeepScreenOn', {
+        'enabled': enabled,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> setBackgroundReleasePolicy(bool releaseOnBackground) async {
+    if (!isAndroid) return;
+    try {
+      await _method.invokeMethod<dynamic>('setBackgroundReleasePolicy', {
+        'release_on_background': releaseOnBackground,
+      });
+    } catch (_) {}
+  }
+
   Future<Map<String, dynamic>> getRuntimeStatus() async {
     if (!isAndroid) {
       return {
@@ -85,12 +154,17 @@ class AndroidLocalLlmBridge {
     int port = 18099,
     int threads = 6,
     bool repackInplace = false,
+    String engineFamily = 'auto',
+    OfflineAcceleratorMode acceleratorMode = OfflineAcceleratorMode.cpu,
+    int cacheCapMib = 5120,
+    bool useEphemeralPort = true,
+    bool autoFallbackCpu = true,
   }) async {
     if (!isAndroid) {
       return {
         'ok': false,
         'code': 'NON_ANDROID_HOST',
-        'message': '原生进程托管仅在 Android ARM64 真机生效，桌面端请直接连接本地 127.0.0.1:18099 服务。',
+        'message': '原生进程托管仅在 Android ARM64 真机生效，桌面端请直接连接本地 127.0.0.1:18099 / 18766 服务。',
       };
     }
     try {
@@ -103,6 +177,11 @@ class AndroidLocalLlmBridge {
         'port': port,
         'threads': threads,
         'repack_inplace': repackInplace,
+        'engine_family': engineFamily,
+        'accelerator_mode': acceleratorMode.id,
+        'cache_cap_mib': cacheCapMib,
+        'use_ephemeral_port': useEphemeralPort,
+        'auto_fallback_cpu': autoFallbackCpu,
       });
       if (raw is Map) return Map<String, dynamic>.from(raw);
     } catch (e) {
@@ -119,6 +198,29 @@ class AndroidLocalLlmBridge {
     } catch (_) {
       return false;
     }
+  }
+
+  Future<Map<String, dynamic>> exportWikiVault(
+    Map<String, String> files, {
+    String vaultName = 'MireoVault',
+  }) async {
+    if (!isAndroid) {
+      return {
+        'ok': false,
+        'code': 'NON_ANDROID_HOST',
+        'message': '当前非 Android 设备，可直接点击「复制全部 Markdown」保存为本地 .md 文件。',
+      };
+    }
+    try {
+      final raw = await _method.invokeMethod<dynamic>('exportWikiVault', {
+        'vault_name': vaultName,
+        'files': files,
+      });
+      if (raw is Map) return Map<String, dynamic>.from(raw);
+    } catch (e) {
+      return {'ok': false, 'message': '导出失败：$e'};
+    }
+    return {'ok': false, 'message': '导出返回空结果'};
   }
 
   Future<Map<String, dynamic>> launchTarkhApp() async {

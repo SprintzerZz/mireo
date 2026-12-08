@@ -28,6 +28,14 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+
+    packaging {
+        jniLibs {
+            // Unpack native libraries into nativeLibraryDir so bundled executable runtimes
+            // (libqwen4-launcher.so / libquanta_core.so) and Hexagon HTP host libs can be executed/loaded.
+            useLegacyPackaging = true
+        }
+    }
 }
 
 kotlin {

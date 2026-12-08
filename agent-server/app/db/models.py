@@ -165,6 +165,7 @@ class EntityWiki(Base):
     embedding_json: Mapped[list | None] = mapped_column(PortableJSON, nullable=True)
     version: Mapped[int] = mapped_column(Integer, default=1)
     source_tags: Mapped[list] = mapped_column(PortableJSON, default=list)
+    linked_keys: Mapped[list] = mapped_column(PortableJSON, default=list)
     importance: Mapped[float] = mapped_column(Float, default=0.7)
     access_count: Mapped[int] = mapped_column(Integer, default=0)
     last_accessed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

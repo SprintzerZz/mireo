@@ -100,7 +100,30 @@ LOCAL_MOBILE_MODEL_PROFILES: tuple[LocalMobileModelProfile, ...] = (
         recommended_dflash2_pack="qwen4-dflash2-q4.pack",
         notes="内存压力最低（约 4.74 GiB 活跃 RAM），骁龙 8 Gen 3 实测可达 ~20-28 tok/s，适合后台常驻与 USB-C 直连。",
     ),
+    LocalMobileModelProfile(
+        id="qwen4_35b_ud_iq2_m_stream",
+        filename="Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+        display_name="Qwen4-35B-A3B UD-IQ2_M 双分片异构流式版 (Qwen4-Android-Stream)",
+        total_size_gib=24.79,
+        active_ram_gib=8.29,
+        flash_ple_gib=10.73,
+        experts_active=256,
+        experts_total=256,
+        min_phone_ram_gb=16,
+        blind_ppl=9.85,
+        top1_acc_pct=73.20,
+        supports_dflash2=False,
+        recommended_dflash2_pack="",
+        notes=(
+            "Unsloth 双分片（分片2为 IQ4_NL PLE），配合 BigMoeOnEdge 支持动态专家缓存（降读 91%）、"
+            "Hexagon HTP NPU 输出投影卸载与 Adreno Vulkan GPU PLE 混合加速（SM8850 峰值 RSS ~8.3 GiB）。"
+        ),
+    ),
 )
+
+_PROFILE_BY_ID: dict[str, LocalMobileModelProfile] = {
+    p.id: p for p in LOCAL_MOBILE_MODEL_PROFILES
+}
 
 LOCAL_MOBILE_ADDONS: tuple[dict[str, Any], ...] = (
     {
@@ -118,6 +141,70 @@ LOCAL_MOBILE_ADDONS: tuple[dict[str, Any], ...] = (
         "notes": "移动端视觉多模态投影层（仅在需要本地看图/合同拍照时加载，额外占用约 586 MiB RAM）。",
     },
 )
+
+MOBILE_RESERVE_SYSTEM_AND_KV_MIB = 2304
+MOBILE_ROW_WINDOW_MIB = 64
+MOBILE_GPU_PLE_RESERVE_MIB = 64
+MOBILE_EXPERT_CACHE_MIN_MIB = 1500
+MOBILE_EXPERT_CACHE_MAX_MIB = 5120
+MOBILE_EXPERT_CACHE_STEP_MIB = 128
+
+
+def plan_mobile_memory_budget(
+    *,
+    available_ram_mib: int,
+    dense_weights_mib: int = 2200,
+    accelerator_mode: Literal["cpu", "npu", "hybrid"] = "cpu",
+    cache_cap_mib: int = MOBILE_EXPERT_CACHE_MAX_MIB,
+) -> dict[str, Any]:
+    """Compute dynamic MoE expert cache & prefill micro-batch plan matching Qwen4-Android-Stream/engine.cpp."""
+    is_hybrid = accelerator_mode == "hybrid"
+    is_wide = accelerator_mode in ("npu", "hybrid")
+    gpu_reserve = MOBILE_GPU_PLE_RESERVE_MIB if is_hybrid else 0
+
+    spare_mib = (
+        int(available_ram_mib)
+        - int(dense_weights_mib)
+        - MOBILE_RESERVE_SYSTEM_AND_KV_MIB
+        - MOBILE_ROW_WINDOW_MIB
+        - gpu_reserve
+    )
+    clamped_cap = max(0, min(int(cache_cap_mib), MOBILE_EXPERT_CACHE_MAX_MIB))
+    if spare_mib < MOBILE_EXPERT_CACHE_MIN_MIB:
+        expert_cache_mib = 0
+    else:
+        floored = (spare_mib // MOBILE_EXPERT_CACHE_STEP_MIB) * MOBILE_EXPERT_CACHE_STEP_MIB
+        expert_cache_mib = min(floored, clamped_cap)
+        if expert_cache_mib < MOBILE_EXPERT_CACHE_MIN_MIB:
+            expert_cache_mib = 0
+
+    ubatch = 64 if is_wide else 16
+    two_wave_io = is_wide and expert_cache_mib > 0
+    can_fit_safely = spare_mib >= 0
+
+    flag = ""
+    if accelerator_mode == "npu":
+        flag = " --npu-wide"
+    elif accelerator_mode == "hybrid":
+        flag = " --hybrid"
+
+    return {
+        "available_ram_mib": int(available_ram_mib),
+        "dense_weights_mib": int(dense_weights_mib),
+        "reserve_mib": MOBILE_RESERVE_SYSTEM_AND_KV_MIB,
+        "row_window_mib": MOBILE_ROW_WINDOW_MIB,
+        "gpu_reserve_mib": gpu_reserve,
+        "spare_mib": spare_mib,
+        "expert_cache_mib": expert_cache_mib,
+        "ubatch": ubatch,
+        "two_wave_io": two_wave_io,
+        "can_fit_safely": can_fit_safely,
+        "uses_shared_slots": expert_cache_mib == 0,
+        "accelerator_mode": accelerator_mode,
+        "qwen4_stream_cli_command": (
+            f"./qwen4-stream serve Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf{flag}"
+        ),
+    }
 
 
 def is_loopback_url(raw_url: str) -> bool:
@@ -140,34 +227,37 @@ def recommend_mobile_profile(
     available_storage_gb: float = 32.0,
     abi: str = "arm64-v8a",
     has_i8mm: bool = True,
+    available_ram_gb: float | None = None,
+    has_hexagon_npu: bool = False,
+    has_vulkan_gpu: bool = False,
 ) -> dict[str, Any]:
-    """Recommend the safest Qwen4-35B-A3B-Tarkh-Mobile quant tier for an Android phone."""
+    """Recommend the safest Qwen4-35B-A3B quant tier and dynamic memory budget for an Android phone."""
     warnings: list[str] = []
     if "arm64" not in abi.lower() and "aarch64" not in abi.lower():
-        warnings.append(f"当前架构 {abi} 非 ARM64，Tarkh 原生 ARM64 引擎不可用，请使用纯规则离线模式。")
+        warnings.append(f"当前架构 {abi} 非 ARM64，Tarkh / Qwen4-Stream 原生 ARM64 引擎不可用，请使用纯规则离线模式。")
     if not has_i8mm:
         warnings.append("CPU 未检测到 ARMv8.6 i8mm 指令集，推理速度将明显低于骁龙 8 Gen 2/3 旗舰。")
+
+    p256 = _PROFILE_BY_ID["qwen4_35b_256e_q2_pv"]
+    p128_turbo = _PROFILE_BY_ID["qwen4_35b_128e_turbo_q4core"]
+    p96_turbo = _PROFILE_BY_ID["qwen4_35b_96e_turbo_q4core"]
 
     recommended: LocalMobileModelProfile | None = None
     tier_grade = "unsupported"
 
     if total_ram_gb >= 15.0:
         tier_grade = "flagship_16gb"
-        recommended = (
-            LOCAL_MOBILE_MODEL_PROFILES[0]
-            if available_storage_gb >= 24.0
-            else LOCAL_MOBILE_MODEL_PROFILES[2]
-        )
+        recommended = p256 if available_storage_gb >= 24.0 else p128_turbo
         if available_storage_gb < 24.0:
             warnings.append("可用存储不足 24 GB，已从 256E 自动降级推荐 128E Turbo。")
     elif total_ram_gb >= 11.0:
         tier_grade = "flagship_12gb"
-        recommended = LOCAL_MOBILE_MODEL_PROFILES[2] if has_i8mm else LOCAL_MOBILE_MODEL_PROFILES[3]
+        recommended = p128_turbo if has_i8mm else p96_turbo
         if available_storage_gb < 13.0:
             warnings.append("可用存储不足 13 GB，下载并运行 10~12 GB GGUF 模型前请先清理存储。")
     elif total_ram_gb >= 8.0:
         tier_grade = "tight_8gb"
-        recommended = LOCAL_MOBILE_MODEL_PROFILES[3]
+        recommended = p96_turbo
         warnings.append(
             "8GB 内存手机运行 Qwen4-35B 即使 96E 极速版也极易触发 Android LMK 杀后台，"
             "建议改用 1.5B~4B 小模型或开启 Mireo 纯本地规则模式。"
@@ -187,7 +277,19 @@ def recommend_mobile_profile(
             "--kv-k8v4 --no-prefault --no-pack-dense --threads 6"
         )
 
-    target_256e = LOCAL_MOBILE_MODEL_PROFILES[0]
+    recommended_accel: Literal["cpu", "npu", "hybrid"] = (
+        "hybrid"
+        if (has_hexagon_npu and has_vulkan_gpu)
+        else ("npu" if has_hexagon_npu else "cpu")
+    )
+    est_avail_mib = int(
+        round((available_ram_gb if available_ram_gb is not None else total_ram_gb * 0.65) * 1024)
+    )
+    memory_budget = plan_mobile_memory_budget(
+        available_ram_mib=est_avail_mib,
+        accelerator_mode=recommended_accel,
+    )
+
     can_run_256e = (
         total_ram_gb >= 15.0
         and available_storage_gb >= 23.0
@@ -198,11 +300,14 @@ def recommend_mobile_profile(
         "tier_grade": tier_grade,
         "can_run_qwen4_35b": tier_grade in ("flagship_16gb", "flagship_12gb"),
         "can_run_256e_q2_pv": can_run_256e,
-        "default_target_model": target_256e.to_dict(),
+        "default_target_model": p256.to_dict(),
         "recommended_profile": recommended.to_dict() if recommended else None,
         "recommended_addon": LOCAL_MOBILE_ADDONS[0] if recommended else None,
+        "recommended_accelerator": recommended_accel,
+        "memory_budget_plan": memory_budget,
         "warnings": warnings,
         "tarkh_cli_command": cli_command,
+        "qwen4_stream_cli_command": memory_budget["qwen4_stream_cli_command"],
     }
 
 

@@ -12,6 +12,7 @@ from app.graph.llm import (
     LOCAL_MOBILE_ADDONS,
     LOCAL_MOBILE_MODEL_PROFILES,
     is_loopback_url,
+    plan_mobile_memory_budget,
     recommend_mobile_profile,
 )
 from app.security.auth import get_current_user
@@ -39,6 +40,16 @@ class MobileHardwareRecommendRequest(BaseModel):
     available_storage_gb: float = Field(default=32.0, ge=0.0, le=2048.0)
     abi: str = Field(default="arm64-v8a", max_length=32)
     has_i8mm: bool = True
+    available_ram_gb: float | None = Field(default=None, ge=0.5, le=64.0)
+    has_hexagon_npu: bool = False
+    has_vulkan_gpu: bool = False
+
+
+class MobileMemoryPlanRequest(BaseModel):
+    available_ram_mib: int = Field(..., ge=512, le=65536)
+    dense_weights_mib: int = Field(default=2200, ge=256, le=16384)
+    accelerator_mode: Literal["cpu", "npu", "hybrid"] = "cpu"
+    cache_cap_mib: int = Field(default=5120, ge=0, le=5120)
 
 
 def _normalize_v1_base(url: str) -> str:
@@ -76,39 +87,64 @@ async def _probe_openai_endpoint(
     models: list[str] = []
     health_ok = False
     reachable = False
+    server_state = "unknown"
     smoke_reply: str | None = None
     smoke_tok_per_sec: float | None = None
     error: str | None = None
 
-    async with httpx.AsyncClient(timeout=timeout_seconds, transport=transport) as client:
+    async with httpx.AsyncClient(
+        timeout=timeout_seconds,
+        transport=transport,
+        trust_env=False,
+        follow_redirects=False,
+    ) as client:
+        # Optional bmoe-server / Qwen4-Android-Stream `/api/info` check (`loading` | `ready` | `error`)
         try:
-            resp = await client.get(f"{v1_base}/models", headers=headers)
-            if resp.status_code == 200:
-                reachable = True
-                payload = resp.json()
-                raw_data = payload.get("data") if isinstance(payload, dict) else None
-                if isinstance(raw_data, list):
-                    for item in raw_data:
-                        if isinstance(item, dict) and item.get("id"):
-                            models.append(str(item["id"]))
-            else:
-                error = f"/v1/models 返回 HTTP {resp.status_code}"
-        except Exception as exc:
-            error = f"连接 {v1_base}/models 失败: {exc}"
+            info_resp = await client.get(f"{root_base}/api/info", headers=headers)
+            if info_resp.status_code == 200:
+                info_payload = info_resp.json()
+                if isinstance(info_payload, dict) and info_payload.get("state"):
+                    server_state = str(info_payload["state"])
+                    if server_state == "loading":
+                        reachable = True
+                        health_ok = True
+                    elif server_state == "error":
+                        error = str(info_payload.get("error") or "模型加载失败")
+        except Exception:
+            pass
 
-        if not reachable:
+        if server_state != "error":
+            try:
+                resp = await client.get(f"{v1_base}/models", headers=headers)
+                if resp.status_code == 200:
+                    reachable = True
+                    if server_state == "unknown":
+                        server_state = "ready"
+                    payload = resp.json()
+                    raw_data = payload.get("data") if isinstance(payload, dict) else None
+                    if isinstance(raw_data, list):
+                        for item in raw_data:
+                            if isinstance(item, dict) and item.get("id"):
+                                models.append(str(item["id"]))
+                else:
+                    error = f"/v1/models 返回 HTTP {resp.status_code}"
+            except Exception as exc:
+                error = f"连接 {v1_base}/models 失败: {exc}"
+
+        if not reachable and server_state != "error":
             try:
                 h_resp = await client.get(f"{root_base}/health")
                 if h_resp.status_code == 200:
                     reachable = True
                     health_ok = True
+                    server_state = "ready"
                     error = None
             except Exception:
                 pass
-        else:
+        elif reachable:
             health_ok = True
 
-        if reachable and run_smoke_completion:
+        if reachable and server_state == "ready" and run_smoke_completion:
             target_model = model or (models[0] if models else "local-model")
             t0 = time.perf_counter()
             try:
@@ -143,6 +179,7 @@ async def _probe_openai_endpoint(
     return {
         "reachable": reachable,
         "health_ok": health_ok,
+        "server_state": server_state,
         "air_gap_loopback": is_loopback_url(v1_base),
         "base_url": v1_base,
         "latency_ms": latency_ms,
@@ -155,13 +192,27 @@ async def _probe_openai_endpoint(
 
 @router.get("/profiles")
 async def list_mobile_profiles():
-    """Return verified Qwen4-35B-A3B Tarkh-Mobile quantization profiles and add-ons (default 256E-Q2-PV)."""
+    """Return verified Qwen4-35B-A3B Tarkh-Mobile & Qwen4-Android-Stream profiles (default 256E-Q2-PV)."""
     return {
         "base_model": "Qwen/Qwen4-35B-A3B",
         "default_model_id": "Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV",
         "default_filename": "Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf",
-        "runtime": "Tarkh v1.1.0 (quanta_core ARM64/Vulkan) / llama.cpp",
+        "runtime": "Tarkh v1.1.0 (quanta_core) / Qwen4-Android-Stream (BigMoeOnEdge + Hexagon HTP + Adreno Vulkan)",
         "default_loopback_url": "http://127.0.0.1:18099/v1",
+        "streaming_engines": [
+            {
+                "id": "tarkh",
+                "default_url": "http://127.0.0.1:18099/v1",
+                "default_model": "Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV",
+                "accelerators": ["cpu"],
+            },
+            {
+                "id": "qwen4_stream",
+                "default_url": "http://127.0.0.1:18766/v1",
+                "default_model": "Qwen4-35B-A3B-UD-IQ2_M",
+                "accelerators": ["cpu", "npu", "hybrid"],
+            },
+        ],
         "profiles": [p.to_dict() for p in LOCAL_MOBILE_MODEL_PROFILES],
         "addons": list(LOCAL_MOBILE_ADDONS),
     }
@@ -169,12 +220,26 @@ async def list_mobile_profiles():
 
 @router.post("/recommend")
 async def recommend_profile(req: MobileHardwareRecommendRequest):
-    """Recommend the safest on-device Qwen4-35B-A3B quant profile for phone hardware."""
+    """Recommend the safest on-device Qwen4-35B-A3B quant profile and dynamic memory plan for phone hardware."""
     return recommend_mobile_profile(
         total_ram_gb=req.total_ram_gb,
         available_storage_gb=req.available_storage_gb,
         abi=req.abi,
         has_i8mm=req.has_i8mm,
+        available_ram_gb=req.available_ram_gb,
+        has_hexagon_npu=req.has_hexagon_npu,
+        has_vulkan_gpu=req.has_vulkan_gpu,
+    )
+
+
+@router.post("/memory-plan")
+async def compute_mobile_memory_plan(req: MobileMemoryPlanRequest):
+    """Compute real-time `/proc/meminfo` expert cache & ubatch plan matching Qwen4-Android-Stream."""
+    return plan_mobile_memory_budget(
+        available_ram_mib=req.available_ram_mib,
+        dense_weights_mib=req.dense_weights_mib,
+        accelerator_mode=req.accelerator_mode,
+        cache_cap_mib=req.cache_cap_mib,
     )
 
 

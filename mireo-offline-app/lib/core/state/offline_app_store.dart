@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../llm/air_gap_guard.dart';
@@ -9,6 +9,7 @@ import '../llm/android_local_llm_bridge.dart';
 import '../llm/local_llm_engine.dart';
 import '../llm/tarkh_loopback_engine.dart';
 import '../memory/local_wiki_store.dart';
+import '../memory/local_wiki_vault_exporter.dart';
 import '../models/offline_models.dart';
 import '../tools/offline_contract_analyzer.dart';
 import '../tools/offline_sms_parser.dart';
@@ -37,13 +38,21 @@ class OfflineAppStore extends ChangeNotifier {
   bool isSending = false;
   bool isProbing = false;
   bool isScanningModels = false;
+  bool isImportingModels = false;
 
   LocalEngineConfig engineConfig = const LocalEngineConfig();
   DeviceHardwareProfile hardware = DeviceHardwareProfile.fallbackNonAndroid();
+  MobileMemoryBudgetPlan? _nativeMemoryPlan;
   LocalLlmHealth? lastHealth;
   Map<String, dynamic> nativeRuntimeStatus = const {'running': false};
   List<LocalModelFile> scannedModels = const [];
   final List<String> runtimeLogs = [];
+
+  String liveInferenceStatus = '';
+  String importStatusText = '';
+  int importPercent = -1;
+  bool gpuPleConfirmed = false;
+  bool npuFallbackActive = false;
 
   List<OfflineAgent> agents = [];
   final Map<String, List<OfflineChatMessage>> roomMessages = {};
@@ -61,6 +70,41 @@ class OfflineAppStore extends ChangeNotifier {
         threads: engineConfig.threads,
       );
 
+  MobileMemoryBudgetPlan get effectiveMemoryPlan {
+    if (_nativeMemoryPlan != null) return _nativeMemoryPlan!;
+    final matched = _findSelectedScannedModel();
+    final denseMib = (matched != null && matched.denseBytes > 0)
+        ? ((matched.denseBytes + (1 << 20) - 1) ~/ (1 << 20))
+        : (engineConfig.isUsingQwen4Stream ? 2200 : 2400);
+    return MobileMemoryBudgetPlanner.planLocal(
+      hw: hardware,
+      accelerator: engineConfig.acceleratorMode,
+      cacheCapMib: engineConfig.expertCacheCapMib,
+      denseMib: denseMib,
+      routedExpertMib:
+          matched != null ? (matched.expertBytes ~/ (1 << 20)) : 0,
+      rowTableMib:
+          matched != null ? (matched.rowTableBytes ~/ (1 << 20)) : 0,
+      weightSource:
+          (matched != null && matched.denseBytes > 0) ? 'gguf_header' : 'profile_estimate',
+      shardPairReady: matched?.shardPairReady ?? true,
+    );
+  }
+
+  String get effectiveBackendBadge {
+    if (engineConfig.mode == OfflineEngineMode.offlineRuleOnly) {
+      return '纯规则';
+    }
+    if (engineConfig.isUsingQwen4Stream) {
+      if (npuFallbackActive) return 'CPU 回退';
+      if (engineConfig.acceleratorMode == OfflineAcceleratorMode.hybrid) {
+        return gpuPleConfirmed ? 'GPU + NPU' : 'GPU + NPU';
+      }
+      return engineConfig.acceleratorMode.shortLabel;
+    }
+    return 'Tarkh 256E';
+  }
+
   List<OfflineWikiPage> get wikiPages => wikiStore.pages;
 
   List<OfflineChatMessage> messagesFor(String agentKey) =>
@@ -71,6 +115,16 @@ class OfflineAppStore extends ChangeNotifier {
       if (a.agentKey == key) return a;
     }
     return null;
+  }
+
+  LocalModelFile? _findSelectedScannedModel() {
+    for (final m in scannedModels) {
+      if (m.path == engineConfig.localModelPath) return m;
+    }
+    if (engineConfig.isUsingQwen4Stream) {
+      return model256EReadiness.detectedUdIq2MShard1;
+    }
+    return model256EReadiness.detected256EFile;
   }
 
   static List<OfflineAgent> defaultBuiltInAgents() => const [
@@ -129,26 +183,14 @@ class OfflineAppStore extends ChangeNotifier {
       } catch (_) {}
     }
     _loopbackEngine.updateConfig(engineConfig);
+    await bridge.setBackgroundReleasePolicy(engineConfig.releaseOnBackground);
 
     await wikiStore.load(prefs);
     _loadAgents(prefs);
     _loadMessages(prefs);
     _loadTrips(prefs);
 
-    bridge.listenRuntimeEvents((evt) {
-      final type = evt['type']?.toString() ?? 'event';
-      final line = evt['line']?.toString() ?? jsonEncode(evt);
-      runtimeLogs.add('[$type] $line');
-      if (runtimeLogs.length > 80) {
-        runtimeLogs.removeRange(0, runtimeLogs.length - 80);
-      }
-      if (type == 'runtime_started' ||
-          type == 'runtime_stopped' ||
-          type == 'runtime_exited') {
-        refreshNativeRuntimeStatus();
-      }
-      notifyListeners();
-    });
+    bridge.listenRuntimeEvents(_handleNativeBridgeEvent);
 
     initialized = true;
     notifyListeners();
@@ -157,6 +199,53 @@ class OfflineAppStore extends ChangeNotifier {
     if (engineConfig.mode != OfflineEngineMode.offlineRuleOnly) {
       await probeLocalEngine();
     }
+  }
+
+  void _handleNativeBridgeEvent(Map<String, dynamic> evt) {
+    final type = evt['type']?.toString() ?? 'event';
+    final line = evt['line']?.toString() ??
+        evt['message']?.toString() ??
+        jsonEncode(evt);
+    runtimeLogs.add('[$type] $line');
+    if (runtimeLogs.length > 80) {
+      runtimeLogs.removeRange(0, runtimeLogs.length - 80);
+    }
+
+    if (type == 'runtime_listening') {
+      final endpoint = evt['endpoint']?.toString() ?? '';
+      final apiKey = evt['api_key']?.toString() ?? '';
+      if (endpoint.isNotEmpty && AirGapGuard.isLoopbackUrl(endpoint)) {
+        engineConfig = engineConfig.copyWith(
+          loopbackBaseUrl: endpoint,
+          apiKey: apiKey,
+        );
+        _loopbackEngine.updateConfig(engineConfig);
+      }
+      refreshNativeRuntimeStatus();
+    } else if (type == 'runtime_gpu_confirmed') {
+      gpuPleConfirmed = evt['confirmed'] == true;
+    } else if (type == 'runtime_fallback_cpu') {
+      npuFallbackActive = true;
+      liveInferenceStatus = 'NPU 初始化失败，已自动回退 CPU';
+    } else if (type == 'runtime_background_released') {
+      gpuPleConfirmed = false;
+      liveInferenceStatus = '切入后台已释放推理进程';
+      refreshNativeRuntimeStatus();
+    } else if (type == 'import_progress') {
+      importStatusText = evt['message']?.toString() ?? '正在导入模型…';
+      importPercent = (evt['percent'] as num?)?.toInt() ?? -1;
+    } else if (type == 'import_completed' || type == 'import_failed') {
+      importStatusText = evt['message']?.toString() ?? '';
+      importPercent = -1;
+    } else if (type == 'runtime_started' ||
+        type == 'runtime_stopped' ||
+        type == 'runtime_exited') {
+      if (type != 'runtime_started') {
+        gpuPleConfirmed = false;
+      }
+      refreshNativeRuntimeStatus();
+    }
+    notifyListeners();
   }
 
   void _loadAgents(SharedPreferences prefs) {
@@ -241,10 +330,22 @@ class OfflineAppStore extends ChangeNotifier {
       nativeRuntimeStatus = await bridge.getRuntimeStatus();
       scannedModels = await bridge.scanLocalModels();
       await _autoBind256EBundleIfDetected();
+      await refreshMemoryPlan();
     } finally {
       isScanningModels = false;
       notifyListeners();
     }
+  }
+
+  Future<void> refreshMemoryPlan() async {
+    final nativePlan = await bridge.planMemoryBudget(
+      modelPath: engineConfig.localModelPath,
+      acceleratorMode: engineConfig.acceleratorMode,
+      cacheCapMib: engineConfig.expertCacheCapMib,
+      fallbackDenseMib: engineConfig.isUsingQwen4Stream ? 2200 : 2400,
+    );
+    _nativeMemoryPlan = nativePlan;
+    notifyListeners();
   }
 
   Future<void> _autoBind256EBundleIfDetected() async {
@@ -253,6 +354,7 @@ class OfflineAppStore extends ChangeNotifier {
     var changed = false;
 
     if (readiness.detected256EFile != null &&
+        next.backendPreset == OfflineBackendPreset.tarkh256E &&
         next.localModelPath != readiness.detected256EFile!.path) {
       next = next.copyWith(
         modelId: TarkhMobileCatalog.primaryModelId,
@@ -277,17 +379,96 @@ class OfflineAppStore extends ChangeNotifier {
 
   Future<void> bind256EPreset() async {
     final readiness = model256EReadiness;
+    npuFallbackActive = false;
     engineConfig = engineConfig.copyWith(
+      backendPreset: OfflineBackendPreset.tarkh256E,
+      loopbackBaseUrl: 'http://127.0.0.1:18099/v1',
       modelId: TarkhMobileCatalog.primaryModelId,
       localModelPath: readiness.detected256EFile?.path ??
           LocalEngineConfig.default256EModelPath,
       dflash2PackPath: readiness.detectedDflash2File?.path ??
           engineConfig.dflash2PackPath,
       mmprojPath: readiness.detectedMmprojFile?.path ?? engineConfig.mmprojPath,
+      contextBudgetBytes: 6400,
+      maxTokens: 512,
     );
     _loopbackEngine.updateConfig(engineConfig);
     await _persistConfig();
+    await refreshMemoryPlan();
     notifyListeners();
+  }
+
+  Future<void> bindQwen4StreamPreset({
+    OfflineAcceleratorMode? accelerator,
+  }) async {
+    final readiness = model256EReadiness;
+    final preferredAccel = accelerator ??
+        (hardware.hasHexagonCdsprpc && hardware.hasVulkan
+            ? OfflineAcceleratorMode.hybrid
+            : hardware.hasHexagonCdsprpc
+                ? OfflineAcceleratorMode.npu
+                : OfflineAcceleratorMode.cpu);
+    npuFallbackActive = false;
+    engineConfig = engineConfig.copyWith(
+      backendPreset: OfflineBackendPreset.qwen4StreamUdIq2M,
+      acceleratorMode: preferredAccel,
+      loopbackBaseUrl: Qwen4StreamCatalog.defaultLoopbackUrl,
+      modelId: LocalEngineConfig.defaultUdIq2MModelId,
+      localModelPath: readiness.detectedUdIq2MShard1?.path ??
+          (hardware.externalModelsDir.isNotEmpty
+              ? '${hardware.externalModelsDir}/${Qwen4StreamCatalog.shard1Filename}'
+              : Qwen4StreamCatalog.shard1Filename),
+      contextBudgetBytes: 3200,
+      maxTokens: 256,
+      threads: 4,
+    );
+    _loopbackEngine.updateConfig(engineConfig);
+    await _persistConfig();
+    await refreshMemoryPlan();
+    notifyListeners();
+  }
+
+  Future<Map<String, dynamic>> importModelsViaSaf({
+    bool verifyKnownSha256 = true,
+  }) async {
+    if (isImportingModels) {
+      return {'ok': false, 'message': '已有模型导入任务正在进行'};
+    }
+    isImportingModels = true;
+    importStatusText = '正在打开系统文件选择器…';
+    importPercent = -1;
+    notifyListeners();
+    try {
+      final res = await bridge.importModelFiles(
+        verifyKnownSha256: verifyKnownSha256,
+      );
+      if (res['ok'] == true) {
+        await refreshDeviceAndModels();
+      }
+      return res;
+    } finally {
+      isImportingModels = false;
+      importStatusText = '';
+      importPercent = -1;
+      notifyListeners();
+    }
+  }
+
+  Future<void> cancelModelImport() async {
+    await bridge.cancelModelImport();
+  }
+
+  Future<void> handleAppLifecycleChanged(AppLifecycleState state) async {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      if (isSending) {
+        stopGenerating();
+      }
+      if (engineConfig.releaseOnBackground &&
+          nativeRuntimeStatus['running'] == true) {
+        await stopManagedRuntime();
+      }
+    }
   }
 
   Future<void> refreshNativeRuntimeStatus() async {
@@ -302,11 +483,13 @@ class OfflineAppStore extends ChangeNotifier {
       final health = await activeEngine.probeHealth();
       lastHealth = health;
       if (health.reachable && health.models.isNotEmpty) {
-        final preferred256E = health.models.firstWhere(
-          (m) => m.toLowerCase().contains('256e-q2-pv'),
+        final targetKeyword =
+            engineConfig.isUsingQwen4Stream ? 'ud-iq2_m' : '256e-q2-pv';
+        final preferred = health.models.firstWhere(
+          (m) => m.toLowerCase().contains(targetKeyword),
           orElse: () => health.models.first,
         );
-        engineConfig = engineConfig.copyWith(modelId: preferred256E);
+        engineConfig = engineConfig.copyWith(modelId: preferred);
         _loopbackEngine.updateConfig(engineConfig);
         await _persistConfig();
       }
@@ -323,30 +506,85 @@ class OfflineAppStore extends ChangeNotifier {
         !AirGapGuard.isLoopbackUrl(next.loopbackBaseUrl)) {
       return '离线防线已拒绝非回环地址：仅允许 127.0.0.1 / localhost / ::1';
     }
+    final accelChanged = next.acceleratorMode != engineConfig.acceleratorMode;
+    final releaseChanged =
+        next.releaseOnBackground != engineConfig.releaseOnBackground;
+    final memDepsChanged = accelChanged ||
+        next.expertCacheCapMib != engineConfig.expertCacheCapMib ||
+        next.localModelPath != engineConfig.localModelPath;
+
+    if (accelChanged) {
+      npuFallbackActive = false;
+      gpuPleConfirmed = false;
+    }
     engineConfig = next;
     _loopbackEngine.updateConfig(engineConfig);
     await _persistConfig();
+    if (releaseChanged) {
+      await bridge.setBackgroundReleasePolicy(engineConfig.releaseOnBackground);
+    }
+    if (memDepsChanged) {
+      await refreshMemoryPlan();
+    }
     notifyListeners();
     return null;
   }
 
-  Future<Map<String, dynamic>> startManagedRuntime({bool repackInplace = false}) async {
+  Future<Map<String, dynamic>> startManagedRuntime({
+    bool repackInplace = false,
+    bool waitForReady = false,
+  }) async {
+    final effectiveAccel = (npuFallbackActive &&
+            engineConfig.autoFallbackNpuToCpu)
+        ? OfflineAcceleratorMode.cpu
+        : engineConfig.acceleratorMode;
+
     final res = await bridge.startLocalRuntime(
       modelPath: engineConfig.localModelPath,
       dflash2Path: engineConfig.dflash2PackPath,
       mmprojPath: engineConfig.mmprojPath,
       threads: engineConfig.threads,
       repackInplace: repackInplace,
+      engineFamily: engineConfig.backendPreset.engineFamily,
+      acceleratorMode: effectiveAccel,
+      cacheCapMib: engineConfig.expertCacheCapMib,
+      useEphemeralPort: engineConfig.useEphemeralPort,
+      autoFallbackCpu: engineConfig.autoFallbackNpuToCpu,
     );
     await refreshNativeRuntimeStatus();
     if (res['ok'] == true) {
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      await probeLocalEngine();
+      if (res['fallback_to_cpu'] == true) {
+        npuFallbackActive = true;
+      }
+      final dynamicEndpoint = res['endpoint']?.toString() ?? '';
+      final dynamicKey = res['api_key']?.toString() ?? '';
+      if (dynamicEndpoint.isNotEmpty && AirGapGuard.isLoopbackUrl(dynamicEndpoint)) {
+        engineConfig = engineConfig.copyWith(
+          loopbackBaseUrl: dynamicEndpoint,
+          apiKey: dynamicKey,
+        );
+        _loopbackEngine.updateConfig(engineConfig);
+      }
+      if (waitForReady) {
+        liveInferenceStatus = '正在加载本地模型权重…';
+        notifyListeners();
+        final health = await _loopbackEngine.waitUntilReady();
+        lastHealth = health;
+        if (health.reachable && health.models.isNotEmpty) {
+          engineConfig = engineConfig.copyWith(modelId: health.models.first);
+          _loopbackEngine.updateConfig(engineConfig);
+        }
+        notifyListeners();
+      } else {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        await probeLocalEngine();
+      }
     }
     return res;
   }
 
   Future<void> stopManagedRuntime() async {
+    gpuPleConfirmed = false;
     await bridge.stopLocalRuntime();
     await refreshNativeRuntimeStatus();
   }
@@ -382,6 +620,38 @@ class OfflineAppStore extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<OfflineWikiLintReport?> runOfflineWikiLint({
+    bool applyFixes = true,
+  }) async {
+    if (_prefs == null) return null;
+    final report = await wikiStore.lintAndRepair(
+      _prefs!,
+      trips: trips,
+      applyFixes: applyFixes,
+    );
+    notifyListeners();
+    return report;
+  }
+
+  ObsidianVaultBundle buildObsidianVaultBundle() {
+    return LocalWikiVaultExporter.build(
+      pages: wikiPages,
+      trips: trips,
+    );
+  }
+
+  Future<Map<String, dynamic>> exportObsidianVault() async {
+    final bundle = buildObsidianVaultBundle();
+    final res = await bridge.exportWikiVault(bundle.files);
+    return {
+      ...res,
+      'page_count': bundle.pageCount,
+      'link_count': bundle.linkCount,
+      'trip_count': bundle.tripCount,
+      'file_count': bundle.files.length,
+    };
+  }
+
   Future<OfflineTrip?> import12306Sms(String rawText, {String? roomKey}) async {
     final parsed = OfflineSmsParser.parse(rawText);
     if (parsed == null) return null;
@@ -407,6 +677,7 @@ class OfflineAppStore extends ChangeNotifier {
               '${parsed.seatInfo.isNotEmpty ? '- 座位：${parsed.seatInfo}\n' : ''}'
               '${parsed.ticketGate.isNotEmpty ? '- 检票口：${parsed.ticketGate}\n' : ''}',
           tags: ['12306', parsed.trainNo, parsed.departStation, parsed.arriveStation],
+          linkedIds: const ['wiki_profile_default'],
           updatedAt: DateTime.now(),
         ),
       );
@@ -442,7 +713,9 @@ class OfflineAppStore extends ChangeNotifier {
   }
 
   void stopGenerating() {
+    liveInferenceStatus = '正在停止生成…';
     activeEngine.abortActiveRequest();
+    notifyListeners();
   }
 
   Future<void> clearRoomMessages(String agentKey) async {
@@ -570,7 +843,12 @@ class OfflineAppStore extends ChangeNotifier {
       ),
     );
     isSending = true;
+    liveInferenceStatus = '$effectiveBackendBadge · 正在准备推理…';
     notifyListeners();
+
+    if (engineConfig.keepScreenOnDuringInference) {
+      await bridge.setKeepScreenOn(true);
+    }
 
     try {
       // Pure rule-only mode OR explicit zero-LLM mode
@@ -594,67 +872,95 @@ class OfflineAppStore extends ChangeNotifier {
         return;
       }
 
-      // Build prompt turns with local Entity Wiki RAG + optional PII masking
+      // On-demand cold start when using Android managed native runtime
+      if (_engineOverride == null &&
+          engineConfig.mode == OfflineEngineMode.androidNativeRuntime &&
+          nativeRuntimeStatus['running'] != true &&
+          hardware.runtimeBinaryInstalled) {
+        liveInferenceStatus = '正在按需冷启动本地引擎…';
+        notifyListeners();
+        final started = await startManagedRuntime(waitForReady: true);
+        if (started['ok'] != true) {
+          throw StateError(started['message']?.toString() ?? '托管推理进程启动失败');
+        }
+      }
+
+      // Build UTF-8 budgeted prompt window (only completed turns + budgeted Wiki RAG)
       final wikiCtx = agent.capabilities.contains('local_wiki')
-          ? wikiStore.buildContextBlock(trimmed)
+          ? wikiStore.buildContextBlock(
+              trimmed,
+              maxChars: engineConfig.isUsingQwen4Stream ? 700 : 1400,
+            )
           : '';
-      final systemBuf = StringBuffer(agent.systemPrompt);
-      if (wikiCtx.isNotEmpty) {
-        systemBuf.write('\n\n$wikiCtx');
-      }
-      if (toolNotes.isNotEmpty) {
-        systemBuf.write('\n\n【本机离线工具前置结果】\n${toolNotes.join('\n')}');
-      }
+      String sanitize(String input) =>
+          engineConfig.maskPiiBeforePrompt ? AirGapGuard.maskPii(input) : input;
 
-      final promptUserText =
-          engineConfig.maskPiiBeforePrompt ? AirGapGuard.maskPii(trimmed) : trimmed;
-
-      final history = <LocalChatTurn>[
-        LocalChatTurn(role: 'system', content: systemBuf.toString()),
-      ];
-      // Include up to last 6 prior turns for local context window efficiency
       final prior = list.sublist(0, assistantIndex - 1);
-      final recent = prior.length > 6 ? prior.sublist(prior.length - 6) : prior;
-      for (final msg in recent) {
-        if (msg.content.trim().isEmpty) continue;
-        history.add(
-          LocalChatTurn(
-            role: msg.role == 'user' ? 'user' : 'assistant',
-            content: engineConfig.maskPiiBeforePrompt
-                ? AirGapGuard.maskPii(msg.content)
-                : msg.content,
-          ),
-        );
-      }
-      history.add(LocalChatTurn(role: 'user', content: promptUserText));
-
-      final req = LocalLlmRequest(
-        model: engineConfig.modelId,
-        messages: history,
-        maxTokens: engineConfig.maxTokens,
-        temperature: engineConfig.temperature,
+      final budgeted = MobileContextBudgetTrimmer.buildWindow(
+        baseSystemPrompt: agent.systemPrompt,
+        wikiContext: wikiCtx,
+        toolNotes: toolNotes,
+        priorMessages: prior,
+        currentUserPrompt: trimmed,
+        budgetBytes: engineConfig.effectiveContextBudgetBytes,
+        sanitizer: sanitize,
       );
 
+      var currentMessages = budgeted.messages;
+      var retryDroppedPairs = 0;
       final buffer = StringBuffer();
       InferenceMetrics? finalMetrics;
-      await for (final chunk in activeEngine.streamChat(req)) {
-        if (chunk.deltaText.isNotEmpty) {
-          buffer.write(chunk.deltaText);
-          list[assistantIndex] = list[assistantIndex].copyWith(
-            content: buffer.toString(),
-          );
+
+      liveInferenceStatus = '$effectiveBackendBadge · 正在生成';
+      notifyListeners();
+
+      while (true) {
+        final req = LocalLlmRequest(
+          model: engineConfig.modelId,
+          messages: currentMessages,
+          maxTokens: engineConfig.effectiveMaxTokens,
+          temperature: engineConfig.temperature,
+        );
+        buffer.clear();
+        try {
+          await for (final chunk in activeEngine.streamChat(req)) {
+            if (chunk.resetContent) {
+              buffer.clear();
+            }
+            if (chunk.deltaText.isNotEmpty) {
+              buffer.write(chunk.deltaText);
+              list[assistantIndex] = list[assistantIndex].copyWith(
+                content: buffer.toString(),
+              );
+              notifyListeners();
+            }
+            if (chunk.metrics != null) {
+              finalMetrics = chunk.metrics;
+            }
+          }
+          break;
+        } on ContextFullException {
+          final shortened =
+              MobileContextBudgetTrimmer.dropOldestHistoryPair(currentMessages);
+          if (shortened == null) rethrow;
+          currentMessages = shortened;
+          retryDroppedPairs += 1;
+          liveInferenceStatus = '已缩短本轮上下文（-$retryDroppedPairs 轮）· 正在生成';
           notifyListeners();
         }
-        if (chunk.metrics != null) {
-          finalMetrics = chunk.metrics;
-        }
       }
+
+      final totalTrimmed = budgeted.droppedHistoryTurns + retryDroppedPairs;
+      final enrichedMetrics = finalMetrics?.copyWith(
+        backendTag: effectiveBackendBadge,
+        trimmedHistoryTurns: totalTrimmed,
+      );
 
       final finalText = buffer.toString().trim();
       list[assistantIndex] = list[assistantIndex].copyWith(
         content: finalText.isEmpty ? '（本地模型返回空内容）' : finalText,
         isStreaming: false,
-        metrics: finalMetrics,
+        metrics: enrichedMetrics,
       );
       await _persistMessages();
     } catch (e) {
@@ -663,7 +969,8 @@ class OfflineAppStore extends ChangeNotifier {
           userText: trimmed,
           agent: agent,
           toolNotes: toolNotes,
-          reason: '未连接到本机 Tarkh/llama.cpp 服务（${engineConfig.loopbackBaseUrl}），已自动切换本机规则兜底。',
+          reason:
+              '未连接到本机推理服务（${engineConfig.loopbackBaseUrl}），已自动切换本机规则兜底。',
         );
         list[assistantIndex] = list[assistantIndex].copyWith(
           content: fallback,
@@ -677,14 +984,19 @@ class OfflineAppStore extends ChangeNotifier {
         );
       } else {
         list[assistantIndex] = list[assistantIndex].copyWith(
-          content: '本机推理调用失败：$e\n\n请前往「端侧模型」页确认 Tarkh 本地服务已启动在 ${engineConfig.loopbackBaseUrl}。',
+          content:
+              '本机推理调用失败：$e\n\n请前往「端侧模型」页确认本地服务已启动在 ${engineConfig.loopbackBaseUrl}。',
           isStreaming: false,
           error: e.toString(),
         );
       }
       await _persistMessages();
     } finally {
+      if (engineConfig.keepScreenOnDuringInference) {
+        await bridge.setKeepScreenOn(false);
+      }
       isSending = false;
+      liveInferenceStatus = '';
       notifyListeners();
     }
   }
@@ -722,7 +1034,7 @@ class OfflineAppStore extends ChangeNotifier {
       buf.writeln();
     }
 
-    buf.write('提示：$reason 如需启用 Qwen4-35B 本地自由对话，请在底部「端侧模型」页连接本机 Tarkh 服务（127.0.0.1:18099）。');
+    buf.write('提示：$reason 如需启用 Qwen4-35B 本地自由对话，请在底部「端侧模型」页连接本机 Tarkh 或 Qwen4-Stream 服务。');
     return buf.toString();
   }
 

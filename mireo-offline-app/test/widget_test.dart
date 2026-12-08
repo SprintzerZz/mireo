@@ -11,6 +11,7 @@ import 'package:mireo_offline_app/core/llm/android_local_llm_bridge.dart';
 import 'package:mireo_offline_app/core/llm/local_llm_engine.dart';
 import 'package:mireo_offline_app/core/llm/tarkh_loopback_engine.dart';
 import 'package:mireo_offline_app/core/memory/local_wiki_store.dart';
+import 'package:mireo_offline_app/core/memory/local_wiki_vault_exporter.dart';
 import 'package:mireo_offline_app/core/models/offline_models.dart';
 import 'package:mireo_offline_app/core/state/offline_app_store.dart';
 import 'package:mireo_offline_app/core/tools/offline_contract_analyzer.dart';
@@ -18,8 +19,24 @@ import 'package:mireo_offline_app/core/tools/offline_sms_parser.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeAndroidLocalLlmBridge extends AndroidLocalLlmBridge {
+  final List<bool> keepScreenOnCalls = [];
+  bool stopRuntimeCalled = false;
+  bool runtimeRunningFlag = false;
+
   @override
   bool get isAndroid => false;
+
+  @override
+  Future<void> setKeepScreenOn(bool enabled) async {
+    keepScreenOnCalls.add(enabled);
+  }
+
+  @override
+  Future<bool> stopLocalRuntime() async {
+    stopRuntimeCalled = true;
+    runtimeRunningFlag = false;
+    return true;
+  }
 
   @override
   Future<DeviceHardwareProfile> getHardwareProfile() async {
@@ -35,9 +52,15 @@ class _FakeAndroidLocalLlmBridge extends AndroidLocalLlmBridge {
       hasFp16: true,
       totalRamGb: 16.0,
       availableRamGb: 12.1,
+      memTotalMib: 15360,
+      memAvailableMib: 11200,
+      memSource: '/proc/meminfo',
       lowMemory: false,
       availableStorageGb: 84.5,
       totalStorageGb: 512.0,
+      hasVulkan: true,
+      hasHexagonCdsprpc: true,
+      adrenoGpuModel: 'Adreno 840',
       runtimeBinaryInstalled: false,
     );
   }
@@ -75,12 +98,58 @@ class _FakeAndroidLocalLlmBridge extends AndroidLocalLlmBridge {
 
   @override
   Future<Map<String, dynamic>> getRuntimeStatus() async {
-    return const {
-      'running': false,
+    return {
+      'running': runtimeRunningFlag,
       'binary_installed': false,
       'endpoint': 'http://127.0.0.1:18099/v1',
     };
   }
+}
+
+class _ContextFullOnceEngine implements LocalLlmEngine {
+  int attempts = 0;
+  final List<int> messageCounts = [];
+
+  @override
+  String get engineId => 'ctx_full_once';
+
+  @override
+  String get displayName => '模拟 Qwen4-Stream';
+
+  @override
+  Future<LocalLlmHealth> probeHealth() async => const LocalLlmHealth(
+        reachable: true,
+        endpoint: 'http://127.0.0.1:18766/v1',
+        airGapLoopback: true,
+        serverState: 'ready',
+        models: ['Qwen4-35B-A3B-UD-IQ2_M'],
+      );
+
+  @override
+  Stream<LocalLlmChunk> streamChat(LocalLlmRequest request) async* {
+    attempts += 1;
+    messageCounts.add(request.messages.length);
+    if (attempts == 1) {
+      throw ContextFullException('context_full: exceeds 2048 window');
+    }
+    yield const LocalLlmChunk(deltaText: '旧草稿');
+    yield const LocalLlmChunk(resetContent: true, deltaText: '42');
+    yield const LocalLlmChunk(
+      isDone: true,
+      finishReason: 'stop',
+      metrics: InferenceMetrics(
+        engineLabel: '模拟 Qwen4-Stream',
+        modelName: 'Qwen4-35B-A3B-UD-IQ2_M',
+        ttftMs: 120,
+        totalMs: 320,
+        generatedTokens: 2,
+        tokensPerSecond: 10.0,
+      ),
+    );
+  }
+
+  @override
+  void abortActiveRequest() {}
 }
 
 class _FakeStreamingLocalEngine implements LocalLlmEngine {
@@ -292,6 +361,197 @@ void main() {
       expect(chunks.last.isDone, isTrue);
       expect(chunks.last.metrics?.generatedTokens, 2);
     });
+
+    test('supports dynamic Bearer key, /api/info loading state, bmoe.reset, and context_full detection', () async {
+      String? capturedAuth;
+      bool? capturedFollowRedirects;
+      int completionCalls = 0;
+
+      final mockClient = MockClient.streaming((request, bodyStream) async {
+        capturedAuth = request.headers['Authorization'];
+        capturedFollowRedirects = request.followRedirects;
+        if (request.url.path == '/api/info') {
+          return http.StreamedResponse(
+            Stream.value(utf8.encode(jsonEncode({'state': 'loading'}))),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        if (request.url.path.endsWith('/v1/chat/completions')) {
+          completionCalls += 1;
+          if (completionCalls == 1) {
+            final errSse =
+                'data: {"error":{"code":"context_full","message":"window full"}}\n\n';
+            return http.StreamedResponse(
+              Stream.value(utf8.encode(errSse)),
+              200,
+              headers: {'content-type': 'text/event-stream'},
+            );
+          }
+          final sse = [
+            'data: {"choices":[{"delta":{"content":"draft"}}]}\n\n',
+            'data: {"bmoe":{"reset":true},"choices":[{"delta":{"content":"42"}}]}\n\n',
+            'data: [DONE]\n\n',
+          ].join();
+          return http.StreamedResponse(
+            Stream.value(utf8.encode(sse)),
+            200,
+            headers: {'content-type': 'text/event-stream'},
+          );
+        }
+        return http.StreamedResponse(const Stream.empty(), 404);
+      });
+
+      final engine = TarkhLoopbackEngine(
+        config: const LocalEngineConfig(
+          loopbackBaseUrl: 'http://127.0.0.1:18766/v1',
+          apiKey: 'session-uuid-1234',
+          prefillTimeoutSeconds: 240,
+        ),
+        clientFactory: () => mockClient,
+      );
+
+      final health = await engine.probeHealth();
+      expect(health.reachable, isTrue);
+      expect(health.serverState, 'loading');
+      expect(capturedAuth, 'Bearer session-uuid-1234');
+      expect(capturedFollowRedirects, isFalse);
+
+      await expectLater(
+        engine
+            .streamChat(
+              const LocalLlmRequest(
+                model: 'Qwen4-35B-A3B-UD-IQ2_M',
+                messages: [LocalChatTurn(role: 'user', content: 'hi')],
+              ),
+            )
+            .toList(),
+        throwsA(isA<ContextFullException>()),
+      );
+
+      final resetChunks = await engine
+          .streamChat(
+            const LocalLlmRequest(
+              model: 'Qwen4-35B-A3B-UD-IQ2_M',
+              messages: [LocalChatTurn(role: 'user', content: '17+25')],
+            ),
+          )
+          .toList();
+      expect(resetChunks.any((c) => c.resetContent && c.deltaText == '42'), isTrue);
+    });
+
+    test('computes dynamic MoE expert cache budget and UTF-8 context window trimming', () {
+      const highMem = DeviceHardwareProfile(
+        platform: 'android',
+        manufacturer: 'Xiaomi',
+        deviceModel: 'SM8850',
+        sdkInt: 36,
+        abi: 'arm64-v8a',
+        cpuCores: 8,
+        hasI8mm: true,
+        hasDotProd: true,
+        hasFp16: true,
+        totalRamGb: 16.0,
+        availableRamGb: 11.0,
+        memTotalMib: 15003,
+        memAvailableMib: 11264,
+        memSource: '/proc/meminfo',
+        lowMemory: false,
+        availableStorageGb: 80.0,
+        totalStorageGb: 512.0,
+        hasVulkan: true,
+        hasHexagonCdsprpc: true,
+        runtimeBinaryInstalled: true,
+      );
+      final hybridPlan = MobileMemoryBudgetPlanner.planLocal(
+        hw: highMem,
+        accelerator: OfflineAcceleratorMode.hybrid,
+        denseMib: 2200,
+      );
+      expect(hybridPlan.canFitSafely, isTrue);
+      expect(hybridPlan.expertCacheMib, 5120);
+      expect(hybridPlan.ubatch, 64);
+      expect(hybridPlan.twoWaveIo, isTrue);
+      expect(hybridPlan.gpuReserveMib, 64);
+
+      // Tight memory (<1500 MiB spare) automatically switches to shared slots (0 MiB cache)
+      const tightMem = DeviceHardwareProfile(
+        platform: 'android',
+        manufacturer: 'Generic',
+        deviceModel: 'Tight12G',
+        sdkInt: 34,
+        abi: 'arm64-v8a',
+        cpuCores: 8,
+        hasI8mm: true,
+        hasDotProd: true,
+        hasFp16: true,
+        totalRamGb: 12.0,
+        availableRamGb: 5.5,
+        memTotalMib: 12288,
+        memAvailableMib: 5600,
+        memSource: '/proc/meminfo',
+        lowMemory: false,
+        availableStorageGb: 40.0,
+        totalStorageGb: 256.0,
+        runtimeBinaryInstalled: false,
+      );
+      final tightPlan = MobileMemoryBudgetPlanner.planLocal(
+        hw: tightMem,
+        accelerator: OfflineAcceleratorMode.cpu,
+        denseMib: 2200,
+      );
+      expect(tightPlan.canFitSafely, isTrue);
+      expect(tightPlan.usesSharedSlots, isTrue);
+      expect(tightPlan.expertCacheMib, 0);
+      expect(tightPlan.ubatch, 16);
+
+      // Context window trimmer drops oldest completed pairs first and ignores incomplete turns
+      final prior = [
+        OfflineChatMessage(
+          id: 'u1',
+          role: 'user',
+          content: '第一轮较长的历史提问内容' * 10,
+          createdAt: DateTime(2026, 12, 8),
+        ),
+        OfflineChatMessage(
+          id: 'a1',
+          role: 'assistant',
+          content: '第一轮较长的历史回答内容' * 10,
+          createdAt: DateTime(2026, 12, 8),
+        ),
+        OfflineChatMessage(
+          id: 'u2',
+          role: 'user',
+          content: '第二轮短问题',
+          createdAt: DateTime(2026, 12, 8),
+        ),
+        OfflineChatMessage(
+          id: 'a2',
+          role: 'assistant',
+          content: '第二轮短回答',
+          createdAt: DateTime(2026, 12, 8),
+        ),
+      ];
+      final trimmed = MobileContextBudgetTrimmer.buildWindow(
+        baseSystemPrompt: '你是本地助手',
+        wikiContext: '',
+        toolNotes: const [],
+        priorMessages: prior,
+        currentUserPrompt: '现在的问题',
+        budgetBytes: 300,
+        sanitizer: (s) => s,
+      );
+      expect(trimmed.includedHistoryTurns, 1);
+      expect(trimmed.droppedHistoryTurns, 1);
+      expect(trimmed.messages.any((m) => m.content == '第二轮短问题'), isTrue);
+      expect(trimmed.messages.any((m) => m.content.contains('第一轮')), isFalse);
+
+      final afterDrop =
+          MobileContextBudgetTrimmer.dropOldestHistoryPair(trimmed.messages);
+      expect(afterDrop, isNotNull);
+      expect(afterDrop!.length, 2); // system + current user
+      expect(MobileContextBudgetTrimmer.dropOldestHistoryPair(afterDrop), isNull);
+    });
   });
 
   group('Offline Tools & Local Wiki BM25', () {
@@ -316,24 +576,69 @@ void main() {
       expect(report.findings.length, greaterThanOrEqualTo(4));
     });
 
-    test('retrieves matching local Wiki pages via BM25', () async {
+    test('retrieves matching local Wiki pages via BM25 + 1-hop links, lints, and exports Obsidian Vault', () async {
       final prefs = await SharedPreferences.getInstance();
       final wiki = LocalWikiStore();
       await wiki.load(prefs);
       await wiki.upsert(
         prefs,
         OfflineWikiPage(
-          id: 'wiki_rent_1',
-          category: 'rental_case',
-          title: '西湖区翠苑租房合同备忘',
-          contentMd: '月租 4200 元，押一付三，要求房东维修空调。',
-          tags: const ['租房', '西湖区'],
+          id: 'wiki_commute_1',
+          category: 'travel_profile',
+          title: '杭州地铁通勤笔记',
+          contentMd: '2号线学院路站步行 6 分钟。',
+          tags: const ['通勤'],
           updatedAt: DateTime(2026, 12, 7),
         ),
       );
-      final hits = wiki.search('西湖区租房空调');
-      expect(hits, isNotEmpty);
-      expect(hits.first.id, 'wiki_rent_1');
+      await wiki.upsert(
+        prefs,
+        OfflineWikiPage(
+          id: 'wiki_rent_1',
+          category: 'rental_case',
+          title: '西湖区翠苑租房合同备忘',
+          contentMd: '月租 4200 元，押一付三，要求房东维修空调。参考 [[杭州地铁通勤笔记]]。',
+          tags: const ['租房', '西湖区'],
+          linkedIds: const ['wiki_ghost_broken'],
+          updatedAt: DateTime(2026, 12, 7),
+        ),
+      );
+
+      // Automatic inline [[title]] resolution + backlink sync + 1-hop search expansion
+      final hits = wiki.search('西湖区租房空调', topK: 1, expandLinks: true);
+      expect(hits.map((p) => p.id), containsAll(['wiki_rent_1', 'wiki_commute_1']));
+      expect(wiki.findById('wiki_commute_1')!.linkedIds, contains('wiki_rent_1'));
+      final ctxBlock = wiki.buildContextBlock('西湖区租房空调', topK: 1);
+      expect(ctxBlock, contains('[1-hop 关联记忆]'));
+
+      // Offline Wiki Lint prunes dangling link
+      final lint = await wiki.lintAndRepair(prefs, applyFixes: true);
+      expect(lint.brokenLinksPruned, 1);
+      expect(wiki.findById('wiki_rent_1')!.linkedIds, isNot(contains('wiki_ghost_broken')));
+
+      // P2: Obsidian Markdown Vault export generates index.md + frontmatter pages + trips table
+      final bundle = LocalWikiVaultExporter.build(
+        pages: wiki.pages,
+        trips: [
+          OfflineTrip(
+            id: 'trip_g31',
+            trainNo: 'G31',
+            departStation: '北京南',
+            arriveStation: '杭州东',
+            departTime: DateTime(2026, 12, 18, 8, 0),
+            seatInfo: '05车02A号',
+            ticketGate: '10A',
+          ),
+        ],
+      );
+      expect(bundle.files.containsKey('index.md'), isTrue);
+      expect(bundle.files.containsKey('trips/12306_trips.md'), isTrue);
+      expect(bundle.indexMd, contains('[[西湖区翠苑租房合同备忘]]'));
+      expect(bundle.linkCount, greaterThanOrEqualTo(1));
+      final rentMd = bundle.files['pages/西湖区翠苑租房合同备忘.md']!;
+      expect(rentMd, contains('category: "rental_case"'));
+      expect(rentMd, contains('- [[杭州地铁通勤笔记]]'));
+      expect(bundle.toCombinedMarkdown(), contains('离线 12306 行程记录'));
     });
   });
 
@@ -383,6 +688,50 @@ void main() {
       expect(failingStore.trips, isEmpty);
     });
 
+    test('auto-trims history on context_full, toggles keep-screen-on, and releases engine on background', () async {
+      final fakeBridge = _FakeAndroidLocalLlmBridge()..runtimeRunningFlag = true;
+      final retryEngine = _ContextFullOnceEngine();
+      final store = OfflineAppStore(
+        engineOverride: retryEngine,
+        bridgeOverride: fakeBridge,
+      );
+      await store.init();
+      await store.bindQwen4StreamPreset();
+      expect(store.engineConfig.isUsingQwen4Stream, isTrue);
+      expect(store.engineConfig.loopbackBaseUrl, 'http://127.0.0.1:18766/v1');
+
+      // Seed 1 completed prior turn so context_full retry can drop it
+      store.messagesFor('offline_supervisor').addAll([
+        OfflineChatMessage(
+          id: 'prev_u',
+          role: 'user',
+          content: '上一轮问题',
+          createdAt: DateTime(2026, 12, 8),
+        ),
+        OfflineChatMessage(
+          id: 'prev_a',
+          role: 'assistant',
+          content: '上一轮回答',
+          createdAt: DateTime(2026, 12, 8),
+        ),
+      ]);
+
+      await store.sendMessage(
+        agentKey: 'offline_supervisor',
+        text: '17 加 25 等于几？',
+      );
+      expect(retryEngine.attempts, 2);
+      expect(retryEngine.messageCounts, [4, 2]); // system+u1+a1+u2 -> system+u2
+      final latest = store.messagesFor('offline_supervisor').last;
+      expect(latest.content, '42'); // bmoe.reset cleared '旧草稿'
+      expect(latest.metrics?.trimmedHistoryTurns, 1);
+      expect(fakeBridge.keepScreenOnCalls, [true, false]);
+
+      // Pausing app releases managed runtime when releaseOnBackground is enabled
+      await store.handleAppLifecycleChanged(AppLifecycleState.paused);
+      expect(fakeBridge.stopRuntimeCalled, isTrue);
+    });
+
     testWidgets('renders 256E-Q2-PV integration UI across all 3 offline tabs', (tester) async {
       final store = OfflineAppStore(
         engineOverride: _FakeStreamingLocalEngine(),
@@ -397,10 +746,22 @@ void main() {
       expect(find.text('零云端 · 默认接入 Qwen4-35B 256E-Q2-PV'), findsOneWidget);
       expect(find.text('进入离线总管对话'), findsOneWidget);
 
-      // Switch to Offline Memory tab
+      // Switch to Offline Memory tab & verify Lint + Obsidian Vault Export UI
       await tester.tap(find.text('离线记忆'));
       await tester.pumpAndSettle();
       expect(find.text('本机离线记忆与行程'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('本机 Wiki 体检 (Lint)'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('本机 Wiki 体检'), findsOneWidget);
+      await tester.tap(find.text('知道了'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('导出 Obsidian Markdown Vault'));
+      await tester.pumpAndSettle();
+      expect(find.text('导出 Obsidian / Markdown Vault'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
 
       // Switch to Local Engine & Privacy Vault tab
       await tester.tap(find.text('端侧模型'));
