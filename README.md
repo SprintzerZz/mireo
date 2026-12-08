@@ -138,13 +138,13 @@ flowchart TD
 - **双重 Air-Gap 回环隔离与本地隐私保险箱**：
   - 应用层 `AirGapGuard` + Android `network_security_config.xml` 强制仅放行 `127.0.0.1` / `localhost` / `::1` 回环通信，彻底杜绝数据误传公网；
   - 支持入模前本机 PII（手机号/身份证/银行卡）自动脱敏，以及一键彻底擦除本机聊天、Wiki 与行程数据。
-- **统一端侧接口与 Android 原生桥接**：
-  - Flutter 层提供统一 `LocalLlmEngine` 抽象与 `TarkhLoopbackEngine`（OpenAI 兼容 SSE 流式推理、`/v1/models` 优先锁定 `256E-Q2-PV`、首字延迟与 `tok/s` 统计、随时中断生成）；
-  - Kotlin 原生桥接 `LocalLlmBridgePlugin`（`MethodChannel('com.mireo.offline/llm')` + `EventChannel('com.mireo.offline/llm_events')`）负责硬件体检（总/可用 RAM、剩余存储、ARM64 ABI、`/proc/cpuinfo` `i8mm`/SDOT/FP16）、本地 `.gguf`/`.pack` 扫盘与 4 字节 GGUF 魔数头校验、自动绑定 `256E-Q2-PV` 权重包、托管启停 `quanta_core` / `llama-server` 进程与一键唤起 Tarkh App。
+- **统一端侧接口与 Android 原生优化（参考 `Qwen4-Android-Stream` 实测方案）**：
+  - Flutter 层提供统一 `LocalLlmEngine` 与 `TarkhLoopbackEngine`（强制 `DIRECT` 无代理直连且禁重定向、动态会话 UUID 令牌、240s 移动端长 Prefill 超时、`/api/info` 加载态轮询、UTF-8 字节预算上下文窗口与 `context_full` 自动裁剪最早一轮历史重试、兼容 `bmoe.reset`）；
+  - Kotlin/Java 原生桥接（`LocalLlmBridgePlugin` + `MobileMemoryPlanner` + `GgufMetadataInspector` + `SafModelImporter` + 独立 `:inference` 进程 `dev.qwen4.streamchat.NpuService`）支持实时 `/proc/meminfo` `MemAvailable` 动态专家缓存规划（预留 `2304 MiB` 防 LMK、上限 `5120 MiB`、低内存自动降级共享槽位）、`libcdsprpc.so` Hexagon NPU 输出投影与 Adreno Vulkan PLE 混合加速（失败自动回退 CPU）、Android 11+ SAF 多分片流式 SHA-256 导入、推理/导入期 `FLAG_KEEP_SCREEN_ON` 与切后台自动释放大内存进程；并附 `scripts/sync-qwen4-stream-libs.ps1` 按需同步预编译 arm64-v8a 与 HTP DSP 原生库。
 - **零模型离线工具兜底、Obsidian Vault 导出 & 后端免 Key 本地/USB-C 通道**：
   - 手机未启动大模型时自动降级为纯本地规则引擎（本机 BM25 + 1-hop 双向关联 Entity Wiki 检索、本机零模型 Wiki Lint 体检、离线 12306 短信解析建行程、《民法典》租房霸王条款初审）；
   - 支持将本机 Wiki 与离线行程一键导出为标准 **Obsidian Markdown Vault**（含 `index.md` 总目录、YAML Frontmatter、`[[wikilink]]` 双向链接与 `trips/12306_trips.md`，支持 Android 本地目录写入与剪贴板复制）；
-  - `agent-server` 同步支持 `LLM_PROVIDER=local_tarkh | local_llama` 免云端 `LLM_API_KEY` 直连手机 Tarkh USB-C 映射端口（默认 `http://127.0.0.1:18099/v1`），并提供 `/api/v1/local-llm/*` 档位查询、硬件推荐、回环探活与运行时热切换接口。
+  - `agent-server` 同步支持 `LLM_PROVIDER=local_tarkh | local_llama` 免云端 `LLM_API_KEY` 直连手机 Tarkh / Qwen4-Stream USB-C 映射端口（默认 `http://127.0.0.1:18099/v1`，兼容 `18766`），并提供 `/api/v1/local-llm/*` 档位查询、硬件推荐、动态内存规划（`POST /api/v1/local-llm/memory-plan`）、无代理回环探活与运行时热切换接口。
 
 ---
 

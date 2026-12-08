@@ -223,12 +223,15 @@ class _OfflineChatScreenState extends State<OfflineChatScreen> {
                       ),
                     ),
                   )
-                : ListView.builder(
-                    controller: _scrollCtrl,
-                    padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
-                    itemCount: messages.length,
-                    itemBuilder: (_, idx) => _OfflineBubble(msg: messages[idx]),
-                  ),
+                  : ListView.builder(
+                      controller: _scrollCtrl,
+                      padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+                      itemCount: messages.length,
+                      itemBuilder: (_, idx) => _OfflineBubble(
+                        msg: messages[idx],
+                        liveStatus: widget.store.liveInferenceStatus,
+                      ),
+                    ),
           ),
           Container(
             decoration: BoxDecoration(
@@ -278,9 +281,13 @@ class _OfflineChatScreenState extends State<OfflineChatScreen> {
 }
 
 class _OfflineBubble extends StatelessWidget {
-  const _OfflineBubble({required this.msg});
+  const _OfflineBubble({
+    required this.msg,
+    this.liveStatus = '',
+  });
 
   final OfflineChatMessage msg;
+  final String liveStatus;
 
   @override
   Widget build(BuildContext context) {
@@ -327,12 +334,14 @@ class _OfflineBubble extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Text(
-                    '本机推理中...',
-                    style: Theme.of(context)
-                        .textTheme
-                        .bodySmall
-                        ?.copyWith(color: cs.onSurfaceVariant),
+                  Flexible(
+                    child: Text(
+                      liveStatus.isNotEmpty ? liveStatus : '本机推理中...',
+                      style: Theme.of(context)
+                          .textTheme
+                          .bodySmall
+                          ?.copyWith(color: cs.onSurfaceVariant),
+                    ),
                   ),
                 ],
               ),
@@ -342,13 +351,19 @@ class _OfflineBubble extends StatelessWidget {
                 spacing: 8,
                 runSpacing: 4,
                 children: [
-                  _MetricChip(label: metrics.engineLabel),
+                  _MetricChip(
+                    label: metrics.backendTag.isNotEmpty
+                        ? '${metrics.engineLabel} · ${metrics.backendTag}'
+                        : metrics.engineLabel,
+                  ),
                   if (!metrics.usedRuleFallback && metrics.tokensPerSecond > 0)
                     _MetricChip(
                       label: '${metrics.tokensPerSecond.toStringAsFixed(1)} tok/s',
                     ),
                   if (!metrics.usedRuleFallback && metrics.ttftMs > 0)
                     _MetricChip(label: '首字 ${metrics.ttftMs}ms'),
+                  if (metrics.trimmedHistoryTurns > 0)
+                    _MetricChip(label: '已自动裁剪 ${metrics.trimmedHistoryTurns} 轮上下文'),
                 ],
               ),
             ],

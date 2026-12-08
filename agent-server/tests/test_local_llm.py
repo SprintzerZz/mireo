@@ -8,7 +8,12 @@ import pytest
 from httpx import ASGITransport
 
 from app.config import Settings
-from app.graph.llm import get_chat_model, is_loopback_url, recommend_mobile_profile
+from app.graph.llm import (
+    get_chat_model,
+    is_loopback_url,
+    plan_mobile_memory_budget,
+    recommend_mobile_profile,
+)
 from app.main import create_app
 
 
@@ -63,6 +68,28 @@ def test_recommend_mobile_profile_tiers():
     assert rec_8["can_run_qwen4_35b"] is False
     assert len(rec_8["warnings"]) >= 2
 
+    # Dynamic MoE expert cache planning (Qwen4-Android-Stream formula)
+    plan_hybrid = plan_mobile_memory_budget(
+        available_ram_mib=11264,
+        dense_weights_mib=2200,
+        accelerator_mode="hybrid",
+    )
+    assert plan_hybrid["can_fit_safely"] is True
+    assert plan_hybrid["expert_cache_mib"] == 5120
+    assert plan_hybrid["ubatch"] == 64
+    assert plan_hybrid["two_wave_io"] is True
+    assert "--hybrid" in plan_hybrid["qwen4_stream_cli_command"]
+
+    plan_tight = plan_mobile_memory_budget(
+        available_ram_mib=5600,
+        dense_weights_mib=2200,
+        accelerator_mode="cpu",
+    )
+    assert plan_tight["can_fit_safely"] is True
+    assert plan_tight["uses_shared_slots"] is True
+    assert plan_tight["expert_cache_mib"] == 0
+    assert plan_tight["ubatch"] == 16
+
 
 @pytest.mark.asyncio
 async def test_local_llm_api_endpoints_and_runtime_switch(tmp_path: Path):
@@ -102,21 +129,45 @@ async def test_local_llm_api_endpoints_and_runtime_switch(tmp_path: Path):
         app.state.local_llm_http_transport = httpx.MockTransport(_mock_tarkh_handler)
         transport = ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            # 1. Public profiles & recommendation endpoints
+            # 1. Public profiles, recommendation & dynamic memory-plan endpoints
             prof_resp = await client.get("/api/v1/local-llm/profiles")
             assert prof_resp.status_code == 200
             prof_data = prof_resp.json()
             assert prof_data["base_model"] == "Qwen/Qwen4-35B-A3B"
             assert prof_data["default_model_id"] == "Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV"
             assert prof_data["default_filename"] == "Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf"
-            assert len(prof_data["profiles"]) == 4
+            assert len(prof_data["profiles"]) == 5
+            assert any(p["id"] == "qwen4_35b_ud_iq2_m_stream" for p in prof_data["profiles"])
+            assert len(prof_data["streaming_engines"]) == 2
 
             rec_resp = await client.post(
                 "/api/v1/local-llm/recommend",
-                json={"total_ram_gb": 12.0, "available_storage_gb": 20.0, "has_i8mm": True},
+                json={
+                    "total_ram_gb": 12.0,
+                    "available_storage_gb": 20.0,
+                    "has_i8mm": True,
+                    "has_hexagon_npu": True,
+                    "has_vulkan_gpu": True,
+                },
             )
             assert rec_resp.status_code == 200
             assert rec_resp.json()["can_run_qwen4_35b"] is True
+            assert rec_resp.json()["recommended_accelerator"] == "hybrid"
+
+            mem_resp = await client.post(
+                "/api/v1/local-llm/memory-plan",
+                json={
+                    "available_ram_mib": 10240,
+                    "dense_weights_mib": 2200,
+                    "accelerator_mode": "npu",
+                },
+            )
+            assert mem_resp.status_code == 200
+            mem_data = mem_resp.json()
+            assert mem_data["can_fit_safely"] is True
+            assert mem_data["expert_cache_mib"] == 5120
+            assert mem_data["ubatch"] == 64
+            assert mem_data["two_wave_io"] is True
 
             # 2. Authenticate to use status / probe / runtime switch
             login_resp = await client.post(

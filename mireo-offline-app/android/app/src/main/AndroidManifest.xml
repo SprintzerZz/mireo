@@ -10,6 +10,18 @@
         android:largeHeap="true"
         android:allowBackup="false"
         android:networkSecurityConfig="@xml/network_security_config">
+        <!-- Enable Qualcomm Hexagon DSP RPC access in ART's native linker namespace when available. -->
+        <uses-native-library
+            android:name="libcdsprpc.so"
+            android:required="false" />
+
+        <!-- Isolated private inference process for Qwen4-Android-Stream Hexagon NPU / Adreno Hybrid JNI runtime.
+             Unbinding immediately kills this process to reclaim 8-11 GiB RAM and release HTP sessions cleanly. -->
+        <service
+            android:name="dev.qwen4.streamchat.NpuService"
+            android:process=":inference"
+            android:exported="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

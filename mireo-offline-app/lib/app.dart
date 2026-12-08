@@ -14,7 +14,8 @@ class MireoOfflineApp extends StatefulWidget {
   State<MireoOfflineApp> createState() => _MireoOfflineAppState();
 }
 
-class _MireoOfflineAppState extends State<MireoOfflineApp> {
+class _MireoOfflineAppState extends State<MireoOfflineApp>
+    with WidgetsBindingObserver {
   late final OfflineAppStore _store;
   late final bool _ownsStore;
   int _tabIndex = 0;
@@ -22,6 +23,7 @@ class _MireoOfflineAppState extends State<MireoOfflineApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _ownsStore = widget.storeOverride == null;
     _store = widget.storeOverride ?? OfflineAppStore();
     if (_ownsStore) {
@@ -30,7 +32,13 @@ class _MireoOfflineAppState extends State<MireoOfflineApp> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _store.handleAppLifecycleChanged(state);
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (_ownsStore) {
       _store.dispose();
     }

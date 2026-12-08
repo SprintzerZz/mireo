@@ -16,19 +16,36 @@
 
 ## 核心特性
 
-1. **零云端 · Air-Gap 回环隔离**
+1. **零云端 · Air-Gap 回环隔离（无代理直连防劫持）**
    - 无需登录、不依赖 `agent-server`，支持飞行模式运行。
-   - 默认开启严格回环守卫（`AirGapGuard` + Android `network_security_config.xml`），仅放行 `127.0.0.1` / `localhost` / `::1` 本机回环请求，杜绝隐私对话误传公网。
+   - 默认开启严格回环守卫（`AirGapGuard` + Android `network_security_config.xml`），Dart 端强制 `DIRECT` 绕过系统/VPN 代理且禁止重定向，托管引擎启用 `--port 0` 随机回环端口与每次启动动态生成的 UUID Bearer 令牌。
    - 可选入模前本机 PII（手机号、身份证、银行卡）自动脱敏与一键彻底擦除全部本地数据。
-2. **`256E-Q2-PV` 专属端侧接入能力**
-   - **Tarkh 本机回环 HTTP（`TarkhLoopbackEngine`）**：直连手机本机 `http://127.0.0.1:18099/v1`（适配 `RubenTorney/tarkh` v1.1.0 `quanta_core` 与 `llama-server` 的 OpenAI 兼容 SSE 流式推理），`/v1/models` 探测时自动优先匹配 `256E-Q2-PV`。
-   - **Android 原生端侧桥接（`LocalLlmBridgePlugin.kt`）**：
-     - `MethodChannel('com.mireo.offline/llm')`：针对 `256E-Q2-PV` 的硬件体检（16GB+ RAM / ≥24GB 存储 / ARM64 ABI / `/proc/cpuinfo` `i8mm`）；扫描并优先自动绑定本机 `Qwen4-35B-A3B-Tarkh-Mobile-256E-Q2-PV.gguf`、`qwen4-dflash2-q4.pack` 与 `mmproj-Qwen4-35B-A3B-Q8_0.gguf`（含 GGUF 魔数头校验）；托管启动/停止本机 `quanta_core` 或 `llama-server` 进程；一键唤起 Tarkh App。
-     - `EventChannel('com.mireo.offline/llm_events')`：实时推送本机推理进程生命周期与日志。
+2. **双引擎兼容 & `Qwen4-Android-Stream` 手机端专项优化**
+   - **默认 `256E-Q2-PV`（Tarkh v1.1.0 `quanta_core`）+ 异构流式 `UD-IQ2_M`（`Qwen4-Android-Stream` / BigMoeOnEdge）双档位**：既支持 `127.0.0.1:18099` Tarkh + DFlash2 投机加速，也支持 `127.0.0.1:18766` 或内嵌 `:inference` 进程的 CPU / Hexagon NPU 输出投影 / Adreno Vulkan GPU PLE 混合加速（NPU 初始化失败自动回退 CPU）。
+   - **实时 `/proc/meminfo` 动态专家缓存规划（`MobileMemoryPlanner`）**：启动前解析 GGUF 头区分稠密/专家/PLE 张量，从 `MemAvailable` 扣除 `2304 MiB` 系统与 KV 余量及 `64 MiB` 行窗口（混合模式额外预留 `64 MiB`），按 128 MiB 下取整分配专家缓存（上限 `5120 MiB`，`<1500 MiB` 自动退回共享槽位防 Android LMK 杀后台）。
+   - **独立 `:inference` 绑定服务进程 & 厂商 `libcdsprpc.so` 访问**：通过 `dev.qwen4.streamchat.NpuService`（ABI 兼容 `libqwen4-service.so`）绕过 Android 10+ 原生子进程无法加载 `libcdsprpc.so` 的限制；解绑或切入后台时立即终止进程释放 8~11 GiB 内存与 HTP 会话。
+   - **Android 11+ SAF 免权限多分片导入与 SHA-256 原子校验**：通过 `ACTION_OPEN_DOCUMENT` 支持单文件或 `UD-IQ2_M` 双分片导入，1 MiB 流式复制至 `.partial` 实时校验 SHA-256 与 GGUF 元数据后原子改名落盘。
+   - **移动端长 Prefill 防超时与 `context_full` 无感恢复**：默认 240s 预填充超时（覆盖 2K 上下文真机预填充耗时），按 UTF-8 字节预算只带入已完成轮次，遇引擎返回 `context_full` 时自动裁剪最早一轮历史并重试；推理与大模型导入期间自动开启 `FLAG_KEEP_SCREEN_ON`。
    - **纯本地规则模式（零模型兜底）**：暂未启动模型时仍可离线运行本地记忆检索、12306 短信解析建行程与《民法典》租房霸王条款初审。
 3. **本机 Entity Wiki 双向图谱、本机 Lint 与 Obsidian Vault 导出**
    - 全部聊天记录、个人 Wiki（本机 BM25 + `[[标题]]` 双向关联 1-hop 召回）、12306 行程与自定义 Agent 均仅存于本机存储。
    - 内置零模型 **本机 Wiki 体检（Lint）**（清理断链、补齐双向背链、检测重复笔记与过期行程）及 **一键导出标准 Obsidian Markdown Vault**（含 `index.md` 总目录、YAML Frontmatter 与 `[[wikilink]]` 关联块，支持写入 Android 本地 `MireoVault/` 目录或整库复制）。
+
+## 可选：同步 `Qwen4-Android-Stream` 预编译原生库构建内置引擎 APK
+
+仓库默认不提交约 31 MB 的第三方 `.so` 二进制。如需打包内置 CPU / Hexagon NPU / Adreno GPU 混合推理引擎的一体化 APK：
+
+```powershell
+cd mireo-offline-app
+.\scripts\sync-qwen4-stream-libs.ps1
+flutter build apk --release --target-platform android-arm64
+```
+
+清理已同步的二进制：
+
+```powershell
+.\scripts\sync-qwen4-stream-libs.ps1 -Clean
+```
 
 ## 快速接入 `256E-Q2-PV` 步骤
 

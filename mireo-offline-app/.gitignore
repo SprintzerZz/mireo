@@ -46,3 +46,10 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# Optional synced third-party native inference binaries (fetched via scripts/sync-qwen4-stream-libs.ps1)
+/android/app/src/main/jniLibs/arm64-v8a/*.so
+/android/app/src/main/assets/dsp/*.so
+/android/app/src/main/assets/licenses/*.txt
+/android/app/src/main/assets/qwen4_stream_model.json
+
