@@ -97,6 +97,11 @@ class MCPToolDescriptor:
     is_manually_graded: bool = False
     enabled: bool = True
     target_agents: list[str] = field(default_factory=list)
+    owner_user_id: int = 0
+
+    @property
+    def scope(self) -> Literal["global", "private"]:
+        return "global" if self.owner_user_id == 0 else "private"
 
     @property
     def qualified_name(self) -> str:
@@ -121,6 +126,8 @@ class MCPToolDescriptor:
 
     def to_dict(self, *, include_openai_schema: bool = False) -> dict[str, Any]:
         payload: dict[str, Any] = {
+            "owner_user_id": str(self.owner_user_id),
+            "scope": self.scope,
             "server_name": self.server_name,
             "tool_name": self.tool_name,
             "qualified_name": self.qualified_name,
@@ -359,19 +366,38 @@ async def execute_guarded_mcp_tool(
     server_name: str,
     tool_name: str,
     arguments: dict[str, Any] | None = None,
+    owner_user_id: int | None = None,
 ) -> MCPGuardedCallResult:
     """Unified Sentinel-gated execution gateway for dynamic MCP tools.
 
     Security invariants:
-    1. Unknown / ungraded MCP tools ALWAYS default to base_level='L3' (forced HITL approval).
-    2. Arguments are validated against the tool's discovered JSON Schema before execution or approval.
-    3. Every call is evaluated & audited by SentinelGate (ALLOW / REQUIRE_APPROVAL / DENY).
+    1. Strict tenant isolation: only global (`owner_user_id=0`) or caller's own (`owner_user_id=user_id`)
+       MCP tools may be resolved or invoked.
+    2. Unknown / ungraded MCP tools ALWAYS default to base_level='L3' (forced HITL approval).
+    3. Arguments are validated against the tool's discovered JSON Schema before execution or approval.
+    4. Every call is evaluated & audited by SentinelGate (ALLOW / REQUIRE_APPROVAL / DENY).
     """
-    descriptor: MCPToolDescriptor | None = (
-        mcp.get_tool_descriptor(server_name, tool_name)
-        if hasattr(mcp, "get_tool_descriptor")
-        else None
-    )
+    if owner_user_id is not None and owner_user_id not in (0, user_id):
+        return MCPGuardedCallResult(
+            status="DENIED",
+            server_name=server_name,
+            tool_name=tool_name,
+            risk_level="L3",
+            is_manually_graded=False,
+            reason="越权拒绝：无法调用其他用户的私有 MCP 工具",
+        )
+
+    descriptor: MCPToolDescriptor | None = None
+    if hasattr(mcp, "get_tool_descriptor"):
+        try:
+            descriptor = mcp.get_tool_descriptor(
+                server_name,
+                tool_name,
+                user_id=user_id,
+                owner_user_id=owner_user_id,
+            )
+        except TypeError:
+            descriptor = mcp.get_tool_descriptor(server_name, tool_name)
     if descriptor is None or not descriptor.enabled:
         return MCPGuardedCallResult(
             status="ERROR",
@@ -380,6 +406,15 @@ async def execute_guarded_mcp_tool(
             risk_level="L3",
             is_manually_graded=False,
             reason=f"MCP 工具 {server_name}/{tool_name} 未连接、未发现或已禁用",
+        )
+    if descriptor.owner_user_id not in (0, user_id):
+        return MCPGuardedCallResult(
+            status="DENIED",
+            server_name=server_name,
+            tool_name=tool_name,
+            risk_level="L3",
+            is_manually_graded=False,
+            reason="越权拒绝：目标 MCP 工具属于其他租户",
         )
 
     raw_args = dict(arguments or {})
@@ -410,6 +445,8 @@ async def execute_guarded_mcp_tool(
         summary=summary,
         payload={
             "kind": "mcp_tool",
+            "owner_user_id": descriptor.owner_user_id,
+            "scope": descriptor.scope,
             "server_name": server_name,
             "tool_name": tool_name,
             "qualified_name": descriptor.qualified_name,
@@ -447,6 +484,8 @@ async def execute_guarded_mcp_tool(
             data={
                 "approval_id": str(approval.id),
                 "audit_id": str(verdict.audit_id),
+                "owner_user_id": str(descriptor.owner_user_id),
+                "scope": descriptor.scope,
                 "tool_name": descriptor.action_name,
                 "server_name": server_name,
                 "mcp_tool_name": tool_name,
@@ -475,7 +514,16 @@ async def execute_guarded_mcp_tool(
 
     # ALLOW (only manually graded L0/L1 tools without sensitive keywords reach here)
     try:
-        raw_res = await mcp.call_mcp_tool(server_name, tool_name, validated_args)
+        try:
+            raw_res = await mcp.call_mcp_tool(
+                server_name,
+                tool_name,
+                validated_args,
+                user_id=user_id,
+                owner_user_id=descriptor.owner_user_id,
+            )
+        except TypeError:
+            raw_res = await mcp.call_mcp_tool(server_name, tool_name, validated_args)
         return MCPGuardedCallResult(
             status="EXECUTED",
             server_name=server_name,
@@ -645,6 +693,7 @@ async def run_dynamic_mcp_tools_for_subagent(
         return None
 
     descriptors: list[MCPToolDescriptor] = mcp.list_tool_descriptors(
+        user_id=deps.user_id,
         agent_id=agent_id,
         capabilities=capabilities,
         enabled_only=True,
@@ -672,6 +721,7 @@ async def run_dynamic_mcp_tools_for_subagent(
             server_name=desc.server_name,
             tool_name=desc.tool_name,
             arguments=args,
+            owner_user_id=desc.owner_user_id,
         )
         return _format_guarded_results_for_subagent(
             [guarded],
@@ -725,6 +775,7 @@ async def run_dynamic_mcp_tools_for_subagent(
                             server_name=desc.server_name,
                             tool_name=desc.tool_name,
                             arguments=tc_args if isinstance(tc_args, dict) else {},
+                            owner_user_id=desc.owner_user_id,
                         )
                     )
                 if guarded_results:
@@ -747,6 +798,7 @@ async def run_dynamic_mcp_tools_for_subagent(
                     server_name=desc.server_name,
                     tool_name=desc.tool_name,
                     arguments=args,
+                    owner_user_id=desc.owner_user_id,
                 )
                 return _format_guarded_results_for_subagent(
                     [guarded],

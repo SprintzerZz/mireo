@@ -326,6 +326,10 @@ class ProactiveSchedulerService:
 
         factory = get_session_factory()
         try:
+            if self._mcp is not None and hasattr(self._mcp, "evict_idle_private_servers"):
+                evicted = await self._mcp.evict_idle_private_servers()
+                if evicted:
+                    logger.info("Evicted %d idle private MCP sessions", evicted)
             async with factory() as db:
                 count = await scan_due_reminders(db, self._hub)
                 if count:
@@ -387,6 +391,10 @@ class ProactiveSchedulerService:
 
         factory = get_session_factory()
         try:
+            if self._mcp is not None and hasattr(self._mcp, "evict_idle_private_servers"):
+                evicted = await self._mcp.evict_idle_private_servers()
+                if evicted:
+                    logger.info("Evicted %d idle private MCP sessions", evicted)
             async with factory() as db:
                 reports = await run_nightly_consolidation_all_users(
                     db, settings=self._settings, embedder=self._embedder

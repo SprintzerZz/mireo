@@ -86,7 +86,17 @@ async def init_db() -> None:
 def _ensure_incremental_columns(sync_conn) -> None:
     """Safely migrate new columns onto existing SQLite/PostgreSQL dev databases."""
     inspector = inspect(sync_conn)
-    if "pa_conversation" in inspector.get_table_names():
+    table_names = set(inspector.get_table_names())
+    if "pa_user" in table_names:
+        user_cols = {c["name"] for c in inspector.get_columns("pa_user")}
+        if "role" not in user_cols:
+            sync_conn.execute(
+                text(
+                    "ALTER TABLE pa_user "
+                    "ADD COLUMN role VARCHAR(16) NOT NULL DEFAULT 'user'"
+                )
+            )
+    if "pa_conversation" in table_names:
         cols = {c["name"] for c in inspector.get_columns("pa_conversation")}
         if "agent_key" not in cols:
             sync_conn.execute(
@@ -95,7 +105,7 @@ def _ensure_incremental_columns(sync_conn) -> None:
                     "ADD COLUMN agent_key VARCHAR(48) NOT NULL DEFAULT 'supervisor'"
                 )
             )
-    if "pa_entity_wiki" in inspector.get_table_names():
+    if "pa_entity_wiki" in table_names:
         wiki_cols = {c["name"] for c in inspector.get_columns("pa_entity_wiki")}
         if "importance" not in wiki_cols:
             sync_conn.execute(
@@ -119,6 +129,48 @@ def _ensure_incremental_columns(sync_conn) -> None:
                 "ON pa_entity_wiki (user_id, updated_at, version)"
             )
         )
+    if "pa_mcp_server_config" in table_names:
+        srv_cols = {c["name"] for c in inspector.get_columns("pa_mcp_server_config")}
+        if "owner_user_id" not in srv_cols:
+            sync_conn.execute(
+                text(
+                    "ALTER TABLE pa_mcp_server_config "
+                    "ADD COLUMN owner_user_id BIGINT NOT NULL DEFAULT 0"
+                )
+            )
+            sync_conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uk_pa_mcp_srv_owner_name "
+                    "ON pa_mcp_server_config (owner_user_id, name)"
+                )
+            )
+            sync_conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_pa_mcp_srv_owner_enabled "
+                    "ON pa_mcp_server_config (owner_user_id, is_enabled, updated_at)"
+                )
+            )
+    if "pa_mcp_tool_policy" in table_names:
+        pol_cols = {c["name"] for c in inspector.get_columns("pa_mcp_tool_policy")}
+        if "owner_user_id" not in pol_cols:
+            sync_conn.execute(
+                text(
+                    "ALTER TABLE pa_mcp_tool_policy "
+                    "ADD COLUMN owner_user_id BIGINT NOT NULL DEFAULT 0"
+                )
+            )
+            sync_conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uk_pa_mcp_tool_owner_policy "
+                    "ON pa_mcp_tool_policy (owner_user_id, server_name, tool_name)"
+                )
+            )
+            sync_conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS idx_pa_mcp_tool_owner_server "
+                    "ON pa_mcp_tool_policy (owner_user_id, server_name, is_enabled)"
+                )
+            )
 
 
 async def dispose_db() -> None:

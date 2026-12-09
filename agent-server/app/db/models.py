@@ -48,6 +48,7 @@ class User(Base):
     nickname: Mapped[str] = mapped_column(String(64), nullable=False)
     avatar_url: Mapped[str] = mapped_column(String(512), default="")
     timezone: Mapped[str] = mapped_column(String(32), default="Asia/Shanghai")
+    role: Mapped[str] = mapped_column(String(16), default="user", nullable=False)
     status: Mapped[int] = mapped_column(SmallInteger, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     updated_at: Mapped[datetime] = mapped_column(
@@ -373,13 +374,22 @@ class GraphCheckpointWrite(Base):
 
 
 class MCPServerConfig(Base):
-    """Dynamic MCP server registry persisted in DB (replaces static-only .env MCP fields)."""
+    """Dynamic MCP server registry persisted in DB (replaces static-only .env MCP fields).
+
+    Multi-tenant scoping via `owner_user_id`:
+    - `0` (`GLOBAL_MCP_OWNER_ID`): platform-shared global MCP server (admin-managed).
+    - `> 0`: tenant-private MCP server managed exclusively by that user.
+    """
 
     __tablename__ = "pa_mcp_server_config"
-    __table_args__ = (Index("idx_pa_mcp_srv_enabled", "is_enabled", "updated_at"),)
+    __table_args__ = (
+        UniqueConstraint("owner_user_id", "name", name="uk_pa_mcp_srv_owner_name"),
+        Index("idx_pa_mcp_srv_owner_enabled", "owner_user_id", "is_enabled", "updated_at"),
+    )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, default=next_id)
-    name: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    owner_user_id: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
     display_name: Mapped[str] = mapped_column(String(128), default="")
     transport: Mapped[str] = mapped_column(String(24), default="streamable_http", nullable=False)
     command: Mapped[str] = mapped_column(String(256), default="")
@@ -402,16 +412,23 @@ class MCPServerConfig(Base):
 class MCPToolPolicyRecord(Base):
     """Per-tool security grading & discovered JSON Schema cache for dynamic MCP tools.
 
+    Scoped by `(owner_user_id, server_name, tool_name)` where `owner_user_id=0` is platform global.
     Any newly discovered tool with is_manually_graded=False defaults strictly to L3 (HITL approval).
     """
 
     __tablename__ = "pa_mcp_tool_policy"
     __table_args__ = (
-        UniqueConstraint("server_name", "tool_name", name="uk_pa_mcp_tool_policy"),
-        Index("idx_pa_mcp_tool_server", "server_name", "is_enabled"),
+        UniqueConstraint(
+            "owner_user_id",
+            "server_name",
+            "tool_name",
+            name="uk_pa_mcp_tool_owner_policy",
+        ),
+        Index("idx_pa_mcp_tool_owner_server", "owner_user_id", "server_name", "is_enabled"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, default=next_id)
+    owner_user_id: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     server_name: Mapped[str] = mapped_column(String(64), nullable=False)
     tool_name: Mapped[str] = mapped_column(String(128), nullable=False)
     risk_level: Mapped[str] = mapped_column(String(8), default="L3", nullable=False)

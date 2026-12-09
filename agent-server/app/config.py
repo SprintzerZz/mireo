@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     jwt_expire_hours: int = 168
     token_encryption_key: str = ""
     allow_dev_login: bool = True
+    admin_user_ids: str = ""
 
     # LLM Multi-tier Routing (Cloud OpenAI-compatible / DashScope OR Local Tarkh / llama.cpp)
     llm_provider: Literal["cloud", "local_tarkh", "local_llama"] = "cloud"
@@ -92,7 +93,10 @@ class Settings(BaseSettings):
     mcp_weather_args: str = ""
     mcp_weather_url: str = ""
     weather_open_meteo_fallback: bool = True
-    mcp_allow_dynamic_stdio: bool = True
+    mcp_allow_dynamic_stdio: bool = False
+    mcp_max_private_servers_per_user: int = 5
+    mcp_private_idle_ttl_seconds: int = 600
+    mcp_ssrf_protection_enabled: bool = True
 
     # anyujia Open Platform (Phase 2 integration)
     boxim_base_url: str = "http://localhost:8888"
@@ -142,6 +146,15 @@ class Settings(BaseSettings):
     @property
     def mcp_12306_arg_list(self) -> list[str]:
         return shlex.split(self.mcp_12306_args) if self.mcp_12306_args.strip() else []
+
+    @property
+    def admin_user_id_set(self) -> set[int]:
+        out: set[int] = set()
+        for tok in self.admin_user_ids.split(","):
+            raw = tok.strip()
+            if raw.isdigit():
+                out.add(int(raw))
+        return out
 
     @property
     def mcp_weather_arg_list(self) -> list[str]:

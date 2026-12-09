@@ -3,16 +3,24 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.db.models import User
 from app.db.session import get_db
 
 _bearer = HTTPBearer(auto_error=False)
+
+
+def is_admin_user(user: User, settings: Settings | None = None) -> bool:
+    """Return True if the authenticated user holds platform admin privileges."""
+    if str(getattr(user, "role", "user") or "user").lower() == "admin":
+        return True
+    cfg = settings or get_settings()
+    return user.id in cfg.admin_user_id_set
 
 
 def create_access_token(user_id: int) -> str:
@@ -55,3 +63,16 @@ async def get_current_user(
             detail="User not found or disabled",
         )
     return user
+
+
+async def require_admin(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+) -> User:
+    settings = getattr(request.app.state, "settings", None) or get_settings()
+    if not is_admin_user(current_user, settings):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin privileges required for platform-global resources",
+        )
+    return current_user

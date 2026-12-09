@@ -54,6 +54,7 @@ async def get_me(
     return {
         "user_id": str(current_user.id),
         "nickname": current_user.nickname,
+        "role": getattr(current_user, "role", "user"),
         "timezone": current_user.timezone,
         "connections": [
             {

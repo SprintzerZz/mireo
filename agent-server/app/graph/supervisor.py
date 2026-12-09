@@ -274,7 +274,9 @@ async def _node_plan_route(state: AgentGraphState, config: RunnableConfig) -> Ag
                 selected.append(sec_key)
         if not selected and hasattr(deps.mcp, "list_tool_descriptors"):
             dyn_descs = deps.mcp.list_tool_descriptors(
-                enabled_only=True, exclude_builtin_servers=True
+                user_id=deps.user_id,
+                enabled_only=True,
+                exclude_builtin_servers=True,
             )
             matched_mcp = match_explicit_mcp_invocation(msg, dyn_descs)
             if matched_mcp is not None:

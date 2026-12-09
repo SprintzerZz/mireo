@@ -107,11 +107,25 @@ async def decide_approval(
         server_name = str(payload.get("server_name") or "")
         mcp_tool_name = str(payload.get("tool_name") or "")
         arguments = dict(payload.get("arguments") or {})
+        raw_owner = payload.get("owner_user_id")
+        owner_uid = int(raw_owner) if raw_owner is not None else 0
+        if owner_uid not in (0, current_user.id):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cross-tenant MCP approval execution denied",
+            )
         mcp = request.app.state.mcp
         try:
-            raw_res = await mcp.call_mcp_tool(server_name, mcp_tool_name, arguments)
+            raw_res = await mcp.call_mcp_tool(
+                server_name,
+                mcp_tool_name,
+                arguments,
+                user_id=current_user.id,
+                owner_user_id=owner_uid,
+            )
             execution_result = {
                 "ok": True,
+                "owner_user_id": str(owner_uid),
                 "server_name": server_name,
                 "tool_name": mcp_tool_name,
                 "data": raw_res,
@@ -120,6 +134,7 @@ async def decide_approval(
         except Exception as exc:
             execution_result = {
                 "ok": False,
+                "owner_user_id": str(owner_uid),
                 "server_name": server_name,
                 "tool_name": mcp_tool_name,
                 "error": str(exc),

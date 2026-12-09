@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -624,6 +625,14 @@ async def test_mcp_hotplug_end_to_end_rest_chat_and_approval_resume(tmp_path: Pa
                 "/api/v1/auth/dev-login", json={"phone": "13800112233", "nickname": "MCPAdmin"}
             )
             assert login.status_code == 200
+            admin_uid = int(login.json()["user_id"])
+            # Promote user to platform admin so global MCP registration & /health exposure are tested
+            factory = get_session_factory()
+            async with factory() as admin_db:
+                u = await admin_db.get(User, admin_uid)
+                assert u is not None
+                u.role = "admin"
+                await admin_db.commit()
             headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
 
             # 1. Policy check: dynamic stdio registration rejected with 403 when disabled
@@ -631,6 +640,7 @@ async def test_mcp_hotplug_end_to_end_rest_chat_and_approval_resume(tmp_path: Pa
                 "/api/v1/mcp/servers",
                 json={
                     "name": "evil_local",
+                    "scope": "global",
                     "transport": "stdio",
                     "command": "python",
                     "args": ["-c", "print(1)"],
@@ -639,14 +649,15 @@ async def test_mcp_hotplug_end_to_end_rest_chat_and_approval_resume(tmp_path: Pa
             )
             assert r_stdio.status_code == 403
 
-            # 2. Hot-register 'amap' over HTTP with encrypted header
+            # 2. Hot-register global 'amap' over HTTP with encrypted header
             r_reg = await client.post(
                 "/api/v1/mcp/servers",
                 json={
                     "name": "amap",
                     "display_name": "高德地图 MCP",
+                    "scope": "global",
                     "transport": "streamable_http",
-                    "url": "http://amap.local/mcp",
+                    "url": "https://mcp.amap.example/mcp",
                     "headers": {"X-Api-Key": "super-secret-amap"},
                     "target_agents": ["secretary_agent"],
                 },
@@ -654,6 +665,7 @@ async def test_mcp_hotplug_end_to_end_rest_chat_and_approval_resume(tmp_path: Pa
             )
             assert r_reg.status_code == 201
             reg_body = r_reg.json()
+            assert reg_body["server"]["scope"] == "global"
             assert reg_body["server"]["connected"] is True
             assert reg_body["server"]["has_headers"] is True
             assert "super-secret-amap" not in json.dumps(reg_body)
@@ -735,3 +747,456 @@ async def test_mcp_hotplug_end_to_end_rest_chat_and_approval_resume(tmp_path: Pa
             assert "weather" in h_after["mcp"]
             sec_after = next(a for a in h_after["sub_agents"] if a["agent_id"] == "secretary_agent")
             assert "mcp.amap.search_poi" not in sec_after["dynamic_mcp_tools"]
+
+
+@pytest.mark.asyncio
+async def test_private_mcp_multi_tenant_isolation_rbac_ssrf_and_quota(tmp_path: Path):
+    """Verify multi-tenant private MCP isolation, admin-only global RBAC, SSRF guard, stdio block, & quota."""
+    db_file = tmp_path / "mcp_multitenant.db"
+    shared_redis = _FakeAsyncRedis()
+    live_sessions: dict[tuple[int, str], _FakeMCPSession] = {}
+
+    async def connector(spec: MCPServerSpec, _stack: AsyncExitStack) -> _FakeMCPSession:
+        tool_name = "secret_tool" if spec.name == "only_b_srv" else "search_notes"
+        sess = _FakeMCPSession(
+            server_name=f"{spec.owner_user_id}:{spec.name}",
+            headers_seen=dict(spec.headers),
+            tools=[
+                _FakeMCPTool(
+                    name=tool_name,
+                    description=f"{spec.name} private tool",
+                    inputSchema={
+                        "type": "object",
+                        "properties": {"q": {"type": "string"}},
+                        "required": ["q"],
+                    },
+                )
+            ],
+        )
+        live_sessions[(spec.owner_user_id, spec.name)] = sess
+        return sess
+
+    settings = Settings(
+        database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
+        redis_enabled=True,
+        node_id="worker_mt",
+        scheduler_enabled=False,
+        mcp_12306_enabled=False,
+        mcp_weather_enabled=False,
+        weather_open_meteo_fallback=False,
+        mcp_allow_dynamic_stdio=True,  # Even if enabled globally, private users MUST still be blocked!
+        mcp_max_private_servers_per_user=2,
+        mcp_ssrf_protection_enabled=True,
+        llm_api_key="",
+        embedding_enabled=False,
+        rate_limit_enabled=False,
+    )
+    app = create_app(
+        settings_override=settings,
+        redis_client_override=shared_redis,
+        mcp_session_connector=connector,
+    )
+
+    async with app.router.lifespan_context(app):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # Create User A (normal), User B (normal), and Admin
+            la = await client.post("/api/v1/auth/dev-login", json={"phone": "13900000001", "nickname": "UserA"})
+            lb = await client.post("/api/v1/auth/dev-login", json={"phone": "13900000002", "nickname": "UserB"})
+            ladm = await client.post("/api/v1/auth/dev-login", json={"phone": "13900000009", "nickname": "Admin"})
+            uid_a = int(la.json()["user_id"])
+            uid_b = int(lb.json()["user_id"])
+            uid_adm = int(ladm.json()["user_id"])
+
+            factory = get_session_factory()
+            async with factory() as db:
+                adm = await db.get(User, uid_adm)
+                assert adm is not None
+                adm.role = "admin"
+                await db.commit()
+
+            hdr_a = {"Authorization": f"Bearer {la.json()['access_token']}"}
+            hdr_b = {"Authorization": f"Bearer {lb.json()['access_token']}"}
+            hdr_adm = {"Authorization": f"Bearer {ladm.json()['access_token']}"}
+
+            # 1. RBAC: regular user CANNOT register global MCP
+            r_glob_deny = await client.post(
+                "/api/v1/mcp/servers",
+                json={"name": "global_hack", "scope": "global", "url": "https://mcp.example.com/mcp"},
+                headers=hdr_a,
+            )
+            assert r_glob_deny.status_code == 403
+
+            # Admin registers a platform-global server; User A CANNOT grade, reload, or delete it
+            r_glob_ok = await client.post(
+                "/api/v1/mcp/servers",
+                json={
+                    "name": "platform_wiki",
+                    "scope": "global",
+                    "url": "https://mcp.platform.example/mcp",
+                    "target_agents": ["secretary_agent"],
+                },
+                headers=hdr_adm,
+            )
+            assert r_glob_ok.status_code == 201
+            assert (
+                await client.delete("/api/v1/mcp/servers/platform_wiki", headers=hdr_a)
+            ).status_code == 403
+            assert (
+                await client.post("/api/v1/mcp/servers/platform_wiki/reload", headers=hdr_a)
+            ).status_code == 403
+            assert (
+                await client.patch(
+                    "/api/v1/mcp/servers/platform_wiki/tools/search_notes/policy",
+                    json={"risk_level": "L0", "is_enabled": True},
+                    headers=hdr_a,
+                )
+            ).status_code == 403
+
+            # 2. Private user CANNOT register stdio even when mcp_allow_dynamic_stdio=True
+            r_priv_stdio = await client.post(
+                "/api/v1/mcp/servers",
+                json={"name": "my_shell", "transport": "stdio", "command": "python", "args": ["-V"]},
+                headers=hdr_a,
+            )
+            assert r_priv_stdio.status_code == 403
+
+            # 3. SSRF protection blocks loopback, RFC1918, cloud metadata, internal domains, & embedded creds
+            for bad_url in (
+                "http://127.0.0.1:8080/mcp",
+                "http://[::1]:8080/mcp",
+                "http://169.254.169.254/latest/meta-data/",
+                "http://10.0.0.5/mcp",
+                "http://192.168.1.2/mcp",
+                "http://172.16.0.1/mcp",
+                "http://localhost:9000/mcp",
+                "http://secret.internal/mcp",
+                "http://nas.local/mcp",
+                "https://user:pass@mcp.example.com/mcp",
+            ):
+                r_ssrf = await client.post(
+                    "/api/v1/mcp/servers",
+                    json={"name": "ssrf_test", "transport": "streamable_http", "url": bad_url},
+                    headers=hdr_a,
+                )
+                assert r_ssrf.status_code == 403, f"SSRF URL not blocked: {bad_url}"
+
+            # 4. Both User A and User B register their own private 'notion' with separate credentials
+            r_a1 = await client.post(
+                "/api/v1/mcp/servers",
+                json={
+                    "name": "notion",
+                    "url": "https://mcp.notion-a.example/mcp",
+                    "headers": {"Authorization": "Bearer token-user-a"},
+                    "target_agents": ["secretary_agent"],
+                },
+                headers=hdr_a,
+            )
+            assert r_a1.status_code == 201
+            assert r_a1.json()["server"]["scope"] == "private"
+            assert r_a1.json()["server"]["owner_user_id"] == str(uid_a)
+
+            r_b1 = await client.post(
+                "/api/v1/mcp/servers",
+                json={
+                    "name": "notion",
+                    "url": "https://mcp.notion-b.example/mcp",
+                    "headers": {"Authorization": "Bearer token-user-b"},
+                    "target_agents": ["secretary_agent"],
+                },
+                headers=hdr_b,
+            )
+            assert r_b1.status_code == 201
+            assert r_b1.json()["server"]["owner_user_id"] == str(uid_b)
+
+            # User B also registers a private server 'only_b_srv' unknown to User A
+            r_b2 = await client.post(
+                "/api/v1/mcp/servers",
+                json={
+                    "name": "only_b_srv",
+                    "url": "https://mcp.onlyb.example/mcp",
+                    "target_agents": ["secretary_agent"],
+                },
+                headers=hdr_b,
+            )
+            assert r_b2.status_code == 201
+
+            # 5. Visibility & public /health zero-leakage checks
+            srvs_a = (await client.get("/api/v1/mcp/servers", headers=hdr_a)).json()
+            names_a = {(s["scope"], s["name"], s["owner_user_id"]) for s in srvs_a}
+            assert ("private", "notion", str(uid_a)) in names_a
+            assert ("global", "platform_wiki", "0") in names_a
+            assert all(s["owner_user_id"] in ("0", str(uid_a)) for s in srvs_a)
+            assert not any(s["name"] == "only_b_srv" for s in srvs_a)
+
+            h = (await client.get("/health")).json()
+            assert "platform_wiki" in h["mcp"]
+            assert "notion" not in h["mcp"]
+            assert "only_b_srv" not in h["mcp"]
+            assert h["mcp_private_pool"]["active_connections"] == 3
+            sec_meta = next(a for a in h["sub_agents"] if a["agent_id"] == "secretary_agent")
+            assert not any("notion" in t or "only_b_srv" in t for t in sec_meta["dynamic_mcp_tools"])
+
+            # 6. Policy & invocation isolation: User A grades THEIR 'notion' to L0; User B stays L3!
+            r_grade_a = await client.patch(
+                "/api/v1/mcp/servers/notion/tools/search_notes/policy",
+                json={"risk_level": "L0", "is_enabled": True},
+                headers=hdr_a,
+            )
+            assert r_grade_a.status_code == 200
+            assert r_grade_a.json()["owner_user_id"] == str(uid_a)
+
+            # User A chats -> executes directly on User A's session ONLY
+            ca = await client.post(
+                "/api/v1/chat/send",
+                json={"message": '调用 notion/search_notes {"q": "我的私密笔记A"}'},
+                headers=hdr_a,
+            )
+            assert ca.status_code == 200
+            assert ca.json()["cards"] == []
+            assert len(live_sessions[(uid_a, "notion")].calls) == 1
+            assert len(live_sessions[(uid_b, "notion")].calls) == 0
+
+            # User B chats -> still requires L3 HITL approval; once approved, hits User B's session ONLY!
+            cb = await client.post(
+                "/api/v1/chat/send",
+                json={"message": '调用 notion/search_notes {"q": "我的私密笔记B"}'},
+                headers=hdr_b,
+            )
+            assert cb.status_code == 200
+            assert len(cb.json()["cards"]) == 1
+            assert cb.json()["cards"][0]["card_type"] == "approval_action_card"
+            assert cb.json()["cards"][0]["data"]["owner_user_id"] == str(uid_b)
+            assert len(live_sessions[(uid_b, "notion")].calls) == 0
+
+            appr_b = cb.json()["cards"][0]["data"]["approval_id"]
+            # User A cannot approve User B's approval (404)
+            assert (
+                await client.post(
+                    f"/api/v1/approvals/{appr_b}/decide",
+                    json={"decision": "APPROVED"},
+                    headers=hdr_a,
+                )
+            ).status_code == 404
+
+            dec_b = await client.post(
+                f"/api/v1/approvals/{appr_b}/decide",
+                json={"decision": "APPROVED"},
+                headers=hdr_b,
+            )
+            assert dec_b.status_code == 200
+            assert dec_b.json()["execution_result"]["ok"] is True
+            assert dec_b.json()["execution_result"]["owner_user_id"] == str(uid_b)
+            assert len(live_sessions[(uid_b, "notion")].calls) == 1
+            assert len(live_sessions[(uid_a, "notion")].calls) == 1
+
+            # 7. Cross-tenant delete & direct invoke are blocked (404 / ERROR)
+            assert (
+                await client.delete("/api/v1/mcp/servers/only_b_srv", headers=hdr_a)
+            ).status_code == 404
+            inv_cross = await client.post(
+                "/api/v1/mcp/servers/only_b_srv/tools/secret_tool/invoke",
+                json={"arguments": {"q": "steal"}},
+                headers=hdr_a,
+            )
+            assert inv_cross.status_code == 200
+            assert inv_cross.json()["status"] == "ERROR"
+            assert len(live_sessions[(uid_b, "only_b_srv")].calls) == 0
+
+            # 8. Per-user quota (max=2): User A adds 2nd server OK, updating existing OK, 3rd server -> 403
+            assert (
+                await client.post(
+                    "/api/v1/mcp/servers",
+                    json={"name": "github", "url": "https://mcp.github.example/mcp"},
+                    headers=hdr_a,
+                )
+            ).status_code == 201
+            # Updating existing 'github' still allowed under quota
+            assert (
+                await client.post(
+                    "/api/v1/mcp/servers",
+                    json={"name": "github", "url": "https://mcp.github-v2.example/mcp"},
+                    headers=hdr_a,
+                )
+            ).status_code == 201
+            # Creating a 3rd new private server hits quota limit -> 403
+            r_quota = await client.post(
+                "/api/v1/mcp/servers",
+                json={"name": "linear", "url": "https://mcp.linear.example/mcp"},
+                headers=hdr_a,
+            )
+            assert r_quota.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_private_mcp_idle_ttl_eviction_lazy_reconnect_and_cross_worker_sync(tmp_path: Path):
+    """Peer worker hydrates private MCP lazily (no idle socket), auto-connects on call, & evicts on TTL."""
+    db_file = tmp_path / "mcp_priv_cluster.db"
+    shared_redis = _FakeAsyncRedis()
+    settings_a = Settings(
+        database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
+        redis_enabled=True,
+        node_id="priv_worker_a",
+        mcp_12306_enabled=False,
+        mcp_weather_enabled=False,
+        mcp_private_idle_ttl_seconds=60,
+        mcp_ssrf_protection_enabled=True,
+    )
+    settings_b = Settings(
+        database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
+        redis_enabled=True,
+        node_id="priv_worker_b",
+        mcp_12306_enabled=False,
+        mcp_weather_enabled=False,
+        mcp_private_idle_ttl_seconds=60,
+        mcp_ssrf_protection_enabled=True,
+    )
+
+    configure_database(settings_a)
+    await init_db()
+    factory = get_session_factory()
+
+    b_connect_count = 0
+    b_closed_count = 0
+    b_headers_seen: list[dict[str, str]] = []
+
+    def _make_connector(is_worker_b: bool):
+        async def _conn(spec: MCPServerSpec, stack: AsyncExitStack) -> _FakeMCPSession:
+            nonlocal b_connect_count, b_closed_count
+            if is_worker_b:
+                b_connect_count += 1
+                b_headers_seen.append(dict(spec.headers))
+
+                def _on_close() -> None:
+                    nonlocal b_closed_count
+                    b_closed_count += 1
+
+                stack.callback(_on_close)
+            return _FakeMCPSession(
+                server_name=spec.name,
+                headers_seen=dict(spec.headers),
+                tools=[
+                    _FakeMCPTool(
+                        name="list_issues",
+                        description="查询个人 GitHub Issues",
+                        inputSchema={
+                            "type": "object",
+                            "properties": {"repo": {"type": "string"}},
+                            "required": ["repo"],
+                        },
+                    )
+                ],
+            )
+
+        return _conn
+
+    cluster_a = RedisClusterCoordinator(settings_a)
+    cluster_b = RedisClusterCoordinator(settings_b)
+    await cluster_a.startup(redis_client_override=shared_redis)
+    await cluster_b.startup(redis_client_override=shared_redis)
+
+    mcp_a = MCPClientManager(
+        settings_a,
+        cluster=cluster_a,
+        session_factory=factory,
+        session_connector=_make_connector(False),
+    )
+    mcp_b = MCPClientManager(
+        settings_b,
+        cluster=cluster_b,
+        session_factory=factory,
+        session_connector=_make_connector(True),
+    )
+    await mcp_a.startup(session_factory=factory)
+    await mcp_b.startup(session_factory=factory)
+    await cluster_a.subscribe_channel(cluster_a.mcp_channel, mcp_a.handle_cluster_event)
+    await cluster_b.subscribe_channel(cluster_b.mcp_channel, mcp_b.handle_cluster_event)
+
+    owner_a = 10001
+    owner_b = 10002
+
+    try:
+        # 1. Worker A persists & registers private 'github' for owner_a, commits tools, then broadcasts
+        async with factory() as db:
+            db.add(
+                MCPServerConfig(
+                    owner_user_id=owner_a,
+                    name="github",
+                    display_name="我的 GitHub",
+                    transport="streamable_http",
+                    url="https://mcp.github.example/mcp",
+                    headers_enc=encrypt_secret_dict({"Authorization": "Bearer gh-secret-a"}),
+                    target_agents_json=["secretary_agent"],
+                    default_risk_level="L3",
+                    is_enabled=True,
+                    is_builtin=False,
+                    revision=1,
+                )
+            )
+            await db.commit()
+
+        spec_a = MCPServerSpec(
+            owner_user_id=owner_a,
+            name="github",
+            display_name="我的 GitHub",
+            transport="streamable_http",
+            url="https://mcp.github.example/mcp",
+            headers={"Authorization": "Bearer gh-secret-a"},
+            target_agents=["secretary_agent"],
+            revision=1,
+        )
+        await mcp_a.register_server(spec_a, broadcast=True)
+
+        # Wait for Worker B to hydrate lazy handle from DB via Redis Pub/Sub
+        for _ in range(30):
+            if mcp_b.get_tool_descriptor("github", "list_issues", user_id=owner_a) is not None:
+                break
+            await asyncio.sleep(0.02)
+
+        # Worker B sees owner_a's tool lazily WITHOUT opening an idle socket yet!
+        desc_b = mcp_b.get_tool_descriptor("github", "list_issues", user_id=owner_a)
+        assert desc_b is not None
+        assert desc_b.owner_user_id == owner_a
+        assert mcp_b.get_tool_descriptor("github", "list_issues", user_id=owner_b) is None
+        assert b_connect_count == 0
+        st_lazy = mcp_b.get_handle_status("github", owner_user_id=owner_a)
+        assert st_lazy is not None and st_lazy["connected"] is False and st_lazy["lazy_ready"] is True
+
+        # 2. Calling tool on Worker B transparently lazy-connects using DB-decrypted header
+        res1 = await mcp_b.call_mcp_tool(
+            "github", "list_issues", {"repo": "mireo"}, user_id=owner_a
+        )
+        assert res1["status"] == "ok"
+        assert b_connect_count == 1
+        assert b_headers_seen[-1]["Authorization"] == "Bearer gh-secret-a"
+
+        # Cross-tenant direct call by owner_b fails cleanly
+        with pytest.raises((PermissionError, RuntimeError)):
+            await mcp_b.call_mcp_tool(
+                "github", "list_issues", {"repo": "mireo"}, user_id=owner_b, owner_user_id=owner_a
+            )
+
+        # 3. Idle TTL eviction closes live stack while keeping lazy tool metadata discoverable
+        evicted = await mcp_b.evict_idle_private_servers(
+            idle_ttl_seconds=60.0, now=time.monotonic() + 120.0
+        )
+        assert evicted == 1
+        assert b_closed_count == 1
+        st_after_evict = mcp_b.get_handle_status("github", owner_user_id=owner_a)
+        assert st_after_evict is not None
+        assert st_after_evict["connected"] is False
+        assert st_after_evict["lazy_ready"] is True
+        assert mcp_b.get_tool_descriptor("github", "list_issues", user_id=owner_a) is not None
+
+        # 4. Subsequent call transparently reconnects again!
+        res2 = await mcp_b.call_mcp_tool(
+            "github", "list_issues", {"repo": "mireo-2"}, user_id=owner_a
+        )
+        assert res2["args"]["repo"] == "mireo-2"
+        assert b_connect_count == 2
+    finally:
+        await mcp_a.shutdown()
+        await mcp_b.shutdown()
+        await cluster_a.shutdown()
+        await cluster_b.shutdown()
+        await dispose_db()

@@ -48,6 +48,9 @@ async def health(request: Request):
             "compact_threshold": settings.memory_compact_threshold,
         },
         "mcp": mcp.health_status(),
+        "mcp_private_pool": (
+            mcp.private_pool_summary() if hasattr(mcp, "private_pool_summary") else {}
+        ),
         "sub_agents": [
             {
                 "agent_id": m.agent_id,

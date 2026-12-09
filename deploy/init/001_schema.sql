@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS pa_user (
     nickname        VARCHAR(64) NOT NULL,
     avatar_url      VARCHAR(512) DEFAULT '',
     timezone        VARCHAR(32) NOT NULL DEFAULT 'Asia/Shanghai',
+    role            VARCHAR(16) NOT NULL DEFAULT 'user',
     status          SMALLINT NOT NULL DEFAULT 1,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -201,7 +202,8 @@ CREATE INDEX IF NOT EXISTS idx_pa_sentinel_user_time ON pa_sentinel_audit(user_i
 
 CREATE TABLE IF NOT EXISTS pa_mcp_server_config (
     id                 BIGINT PRIMARY KEY,
-    name               VARCHAR(64) NOT NULL UNIQUE,
+    owner_user_id      BIGINT NOT NULL DEFAULT 0,
+    name               VARCHAR(64) NOT NULL,
     display_name       VARCHAR(128) NOT NULL DEFAULT '',
     transport          VARCHAR(24) NOT NULL DEFAULT 'streamable_http',
     command            VARCHAR(256) NOT NULL DEFAULT '',
@@ -216,12 +218,14 @@ CREATE TABLE IF NOT EXISTS pa_mcp_server_config (
     is_builtin         BOOLEAN NOT NULL DEFAULT FALSE,
     revision           INT NOT NULL DEFAULT 1,
     created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (owner_user_id, name)
 );
-CREATE INDEX IF NOT EXISTS idx_pa_mcp_srv_enabled ON pa_mcp_server_config(is_enabled, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_pa_mcp_srv_owner_enabled ON pa_mcp_server_config(owner_user_id, is_enabled, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS pa_mcp_tool_policy (
     id                 BIGINT PRIMARY KEY,
+    owner_user_id      BIGINT NOT NULL DEFAULT 0,
     server_name        VARCHAR(64) NOT NULL,
     tool_name          VARCHAR(128) NOT NULL,
     risk_level         VARCHAR(8) NOT NULL DEFAULT 'L3',
@@ -230,6 +234,6 @@ CREATE TABLE IF NOT EXISTS pa_mcp_tool_policy (
     description        TEXT NOT NULL DEFAULT '',
     input_schema_json  JSONB NOT NULL DEFAULT '{}'::jsonb,
     updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (server_name, tool_name)
+    UNIQUE (owner_user_id, server_name, tool_name)
 );
-CREATE INDEX IF NOT EXISTS idx_pa_mcp_tool_server ON pa_mcp_tool_policy(server_name, is_enabled);
+CREATE INDEX IF NOT EXISTS idx_pa_mcp_tool_owner_server ON pa_mcp_tool_policy(owner_user_id, server_name, is_enabled);

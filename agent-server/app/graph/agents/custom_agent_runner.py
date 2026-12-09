@@ -296,6 +296,7 @@ async def run_custom_agent(
     # 0.5 Explicit dynamic MCP tool invocation bound to this Agent (strictly Sentinel-gated)
     if hasattr(deps.mcp, "list_tool_descriptors"):
         bound_descs = deps.mcp.list_tool_descriptors(
+            user_id=deps.user_id,
             agent_id=agent.agent_key,
             capabilities=caps,
             enabled_only=True,
